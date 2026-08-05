@@ -1,0 +1,31 @@
+{
+  "name": "SpesaSmart – Federico ed Emanuela",
+  "short_name": "SpesaSmart",
+  "description": "Piano ricettario di 28 giorni, spesa settimanale, dispensa e Meal Prep intelligente.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "background_color": "#f2f5f3",
+  "theme_color": "#256c47",
+  "lang": "it-IT",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
