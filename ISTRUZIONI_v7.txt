@@ -1,0 +1,34 @@
+SPESASMART v7 — CASA, PERSONA E SALUTE
+
+NUOVA SEZIONE
+- Igiene orale
+- Corpo e capelli
+- Igiene femminile
+- Carta e monouso
+- Bucato
+- Cucina e stoviglie
+- Pulizia della casa
+- Salute e primo soccorso
+- Prodotti una tantum e manutenzione
+
+COLLEGAMENTI
+- Gli acquisti previsti entrano nella spesa della relativa settimana.
+- Il budget settimanale somma alimenti e prodotti non alimentari.
+- Le quantità sono collegate alla dispensa.
+- Frequenza, prezzo, scorta minima, prossima data e consumo mensile sono modificabili.
+- I medicinali da banco sono soltanto manuali e non vengono riordinati automaticamente.
+- I dati delle versioni precedenti vengono conservati.
+
+CARICAMENTO
+Sostituisci nella repository SpesaSmart:
+- index.html
+- sw.js
+- manifest.webmanifest
+
+Fai Commit changes e apri:
+https://yagobjj9125.github.io/SpesaSmart/index.html?v=7
+
+In alto deve comparire:
+“SpesaSmart v7 · Casa, persona e salute”
+
+Premi “Aggiorna ora” una volta, quindi chiudi e riapri l'app installata.
