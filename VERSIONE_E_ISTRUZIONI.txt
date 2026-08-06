@@ -1,0 +1,19 @@
+SPESASMART — AGGIORNAMENTO CORRETTO
+
+Versione: v4 – 06/08/2026 ore 18:13
+
+Controllo visivo:
+in fondo alla pagina deve apparire:
+"Versione app: v4 – 06/08/2026 ore 18:13"
+
+File da caricare nella repository SpesaSmart:
+- index.html
+- sw.js
+
+Dopo il caricamento:
+1. Commit changes
+2. Attendi 2–5 minuti
+3. Apri in Chrome:
+   https://yagobjj9125.github.io/SpesaSmart/?v=4
+4. Verifica in fondo alla pagina la versione
+5. Chiudi completamente l'app installata e riaprila
