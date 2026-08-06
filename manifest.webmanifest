@@ -1,9 +1,9 @@
 {
   "name": "SpesaSmart – Federico ed Emanuela",
   "short_name": "SpesaSmart",
-  "description": "Piano ricettario di 28 giorni, spesa settimanale, dispensa e Meal Prep intelligente.",
+  "description": "Piano, spesa con carrello monitorato, dispensa, Meal Prep e gestione casa/persona.",
   "id": "./",
-  "start_url": "./",
+  "start_url": "./index.html?app=v8",
   "scope": "./",
   "display": "standalone",
   "display_override": [

@@ -1,4 +1,4 @@
-const CACHE='spesasmart-v7-household';
+const CACHE='spesasmart-v8-cart';
 const ASSETS=['./','./index.html','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 
 self.addEventListener('install',event=>{
