@@ -1,15 +1,14 @@
-AGGIORNAMENTO DISPENSA
+AGGIORNAMENTO SPESASMART — PIANO COMPATTO
 
-Nella repository YagoBJJ9125/SpesaSmart:
-1. Add file → Upload files.
-2. Carica index.html e sw.js da questa cartella (puoi anche caricare tutti i file).
-3. Conferma con Commit changes.
-4. Attendi 1–3 minuti.
-5. Sul telefono chiudi completamente SpesaSmart e riaprila.
-   Se resta la vecchia versione, apri una volta il sito in Chrome e ricaricalo.
+Sostituisci nella repository SpesaSmart:
+- index.html
+- sw.js
 
 Novità:
-- filtro Tutto / Solo presenti / Solo esauriti;
-- eliminazione completa del prodotto con conferma;
-- suggerimenti a tendina per categorie, unità e quantità confezione già presenti;
-- filtri e modifiche salvati sul dispositivo.
+- un solo giorno del Piano ricettario aperto alla volta;
+- navigazione rapida tra i sette giorni;
+- ingredienti verdi, gialli o rossi in base alla dispensa;
+- Meal Prep diviso in tre viste alternative, senza ripetizioni simultanee;
+- agenda e categorie apribili singolarmente.
+
+I dati locali già salvati restano invariati.
