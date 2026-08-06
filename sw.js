@@ -1,4 +1,4 @@
-const CACHE = 'spesasmart-v1';
+const CACHE = 'spesasmart-v2-dispensa';
 const ASSETS = [
   './',
   './index.html',
