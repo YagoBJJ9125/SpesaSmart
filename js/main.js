@@ -2,6 +2,7 @@
 import { state, loadState, save } from './core/store.js';
 import { $, $$, toast } from './core/dom.js';
 import { initUpdater } from './core/updater.js';
+import { APP_VERSION } from './core/version.js';
 
 import { renderDashboard } from './views/dashboard.js';
 import { renderPlanner } from './views/planner.js';
@@ -67,7 +68,13 @@ window.SpesaSmart = { goTo, rerender, state };
 goTo(state.ui.view || 'dashboard');
 initUpdater();
 
+// Il piè di pagina mostra la versione realmente in esecuzione, e segnala se il
+// server ne ha una più recente (in quel caso l'updater sta già ricaricando).
 const v = document.getElementById('buildFooter');
+if (v) v.textContent = `SpesaSmart v${APP_VERSION}`;
 fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })
-  .then(r => r.json()).then(j => { if (v) v.textContent = `SpesaSmart v${j.version}`; })
+  .then(r => r.json())
+  .then(j => {
+    if (v && j.version && j.version !== APP_VERSION) v.textContent = `SpesaSmart v${APP_VERSION} · disponibile v${j.version}`;
+  })
   .catch(() => {});

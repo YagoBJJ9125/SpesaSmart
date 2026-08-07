@@ -1,9 +1,25 @@
-// Auto-aggiornamento: interroga version.json ad intervalli e quando l'app torna in primo piano.
-// Se la versione sul server cambia, svuota le cache del service worker e ricarica.
+// Auto-aggiornamento: confronta la versione del codice in esecuzione (APP_VERSION)
+// con version.json sul server, a intervalli e quando l'app torna in primo piano.
+// Se il server è più avanti, svuota le cache del service worker e ricarica.
+//
+// Il confronto è con la versione *in esecuzione*, non con quella letta all'avvio:
+// altrimenti un avvio che serve JS vecchio dalla cache leggerebbe comunque il
+// version.json nuovo e l'app si dichiarerebbe aggiornata pur non essendolo.
 import { toast } from './dom.js';
+import { APP_VERSION } from './version.js';
 
-let currentVersion = null;
+// Ricordiamo l'ultima versione per cui abbiamo già tentato un ricaricamento:
+// se il tentativo non basta (es. version.json e codice pubblicato non allineati)
+// evitiamo di ricaricare all'infinito e lasciamo la parola all'utente.
+const ATTEMPT_KEY = 'spesasmart.updateAttempt';
 let updating = false;
+
+function attempted(v) {
+  try { return sessionStorage.getItem(ATTEMPT_KEY) === v; } catch (e) { return false; }
+}
+function markAttempt(v) {
+  try { if (v) sessionStorage.setItem(ATTEMPT_KEY, v); else sessionStorage.removeItem(ATTEMPT_KEY); } catch (e) { /* ignora */ }
+}
 
 async function fetchVersion() {
   try {
@@ -37,18 +53,26 @@ export async function forceUpdate() {
 
 async function check(silent) {
   const v = await fetchVersion();
-  if (!v) return;
-  if (currentVersion === null) { currentVersion = v; return; }
-  if (v !== currentVersion) {
-    toast(`Nuova versione <b>${v}</b> disponibile: aggiorno l'app…`, 'update', true);
-    setTimeout(forceUpdate, 4000);
-  } else if (!silent) {
-    toast('L’app è già aggiornata (v' + v + ').', 'ok');
+  if (!v) {
+    if (!silent) toast('Non riesco a controllare gli aggiornamenti: sei offline?', 'warn');
+    return;
   }
+  if (v === APP_VERSION) {
+    markAttempt(null);
+    if (!silent) toast(`L’app è già aggiornata (v${APP_VERSION}).`, 'ok');
+    return;
+  }
+  // Il server ha una versione diversa da quella in esecuzione: c'è da aggiornare.
+  if (silent && attempted(v)) {
+    toast(`Nuova versione <b>${v}</b> disponibile: tocca 🔄 Aggiorna.`, 'update', true);
+    return;
+  }
+  markAttempt(v);
+  toast(`Nuova versione <b>${v}</b> disponibile: aggiorno l'app…`, 'update', true);
+  setTimeout(forceUpdate, 2500);
 }
 
 export async function initUpdater() {
-  currentVersion = await fetchVersion();
   if ('serviceWorker' in navigator) {
     try {
       const reg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
@@ -58,6 +82,7 @@ export async function initUpdater() {
       setInterval(() => reg.update().catch(() => {}), 5 * 60 * 1000);
     } catch (e) { console.warn('SW non registrato:', e); }
   }
+  check(true);
   setInterval(() => check(true), 60 * 1000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') check(true);
