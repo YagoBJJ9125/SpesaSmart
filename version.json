@@ -1,5 +1,5 @@
 {
-  "version": "15.4.0",
+  "version": "15.5.0",
   "name": "SpesaSmart modulare",
-  "notes": "Salta pasto con ricalcolo di fabbisogno, spesa e dispensa; kcal extra con conferma esplicita e effetto visibile sul pasto interessato."
+  "notes": "Avanzi per singolo ingrediente: segni cosa non hai mangiato, resta in dispensa e viene ridistribuito sui pasti successivi che lo prevedono, con scadenza consigliata e promemoria nel Segretario."
 }

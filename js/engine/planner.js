@@ -4,6 +4,7 @@ import { recipeNutrition, slotScale, mealKey, isConsumed, isSkipped, isPending }
 import { MEAL_SLOTS } from '../data/plan.js';
 import { SUB_GROUPS } from '../data/products.js';
 import { HOUSEHOLD_ITEMS } from '../data/household.js';
+import { shelfLifeDays, KEEP_TIPS } from '../data/leftovers.js';
 import { todayISO, addDays, daysBetween, weekdayName, weekdayIndex } from '../core/dom.js';
 
 export { MEAL_SLOTS };
@@ -393,25 +394,36 @@ export function setMealRecipe(dayIdx, slot, person, recipeId) {
 }
 
 // --- consumo pasti ----------------------------------------------------------
-export function consumeMeal(dayIdx, slot, person) {
+// `portions` = {pid: frazione mangiata} (1 tutto, 0.5 metà, 0 avanzato tutto).
+// Quello che non mangi non viene scalato dalla dispensa: resta lì come avanzo e
+// viene riassorbito dai pasti successivi che prevedono lo stesso ingrediente.
+export function consumeMeal(dayIdx, slot, person, portions = null) {
   if (isConsumed(dayIdx, slot, person)) return;
   if (isSkipped(dayIdx, slot, person)) return;   // prima va rimesso in programma
   const week = weekOfDay(dayIdx);
   const ing = mealIngredients(dayIdx, slot, person);
   const used = {};      // quantità effettivamente scalata (mai più di quanto c'era)
   const short = {};     // quanto mancava rispetto alla ricetta
+  const left = {};      // quanto è avanzato e resta in dispensa
   for (const [pid0, q] of Object.entries(ing)) {
     const pid = effectivePid(pid0, week);
+    const factor = portions && portions[pid0] !== undefined ? Math.min(1, Math.max(0, +portions[pid0])) : 1;
+    const want = Math.round(q * factor);
+    const leftQty = Math.round(q - want);
     const have = state.pantry[pid] || 0;
-    const taken = Math.min(have, q);
+    const taken = Math.min(have, want);
     addStock(pid, -taken);
     used[pid] = taken;
-    if (taken < q) short[pid] = q - taken;
+    if (taken < want) short[pid] = want - taken;
+    if (leftQty > 0) left[pid] = leftQty;
   }
   state.mealConsumption[mealKey(dayIdx, slot, person)] = {
     at: new Date().toISOString(), used,
     ...(Object.keys(short).length ? { short } : {}),
+    ...(Object.keys(left).length ? { left } : {}),
   };
+  for (const [pid, qty] of Object.entries(left)) addLeftover(pid, qty, dayIdx, slot, person);
+  return Object.keys(left).length ? left : null;
 }
 
 export function undoMeal(dayIdx, slot, person) {
@@ -419,6 +431,107 @@ export function undoMeal(dayIdx, slot, person) {
   if (!rec) return;
   for (const [pid, q] of Object.entries(rec.used)) addStock(pid, q);
   delete state.mealConsumption[mealKey(dayIdx, slot, person)];
+  // Gli avanzi registrati da questo pasto non hanno più senso: il pasto non è più consumato.
+  state.leftovers = (state.leftovers || []).filter(l => !(l.dayIdx === dayIdx && l.slot === slot && l.person === person));
+}
+
+// --- avanzi -----------------------------------------------------------------
+// Un avanzo non è una nuova scorta: è cibo già in dispensa che non è stato consumato
+// dal pasto previsto. Lo teniamo tracciato per dire dove verrà riusato ed entro quando.
+export function addLeftover(pid, qty, dayIdx, slot, person) {
+  if (!product(pid) || !(qty > 0)) return null;
+  if (!state.leftovers) state.leftovers = [];
+  const id = 'lo_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  state.leftovers.push({
+    id, pid, qty: Math.round(qty), dayIdx, slot, person,
+    at: new Date().toISOString(), fromISO: isoForDay(dayIdx),
+  });
+  return id;
+}
+
+// Quanto di quel prodotto è stato consumato dai pasti successivi all'avanzo:
+// serve a capire se l'avanzo è già stato riassorbito dal piano.
+function consumedAfter(pid, dayIdx, slot) {
+  let sum = 0;
+  for (const [key, rec] of Object.entries(state.mealConsumption)) {
+    const [d, s] = key.split(':');
+    const dd = +d;
+    if (dd < dayIdx) continue;
+    if (dd === dayIdx && MEAL_SLOTS.indexOf(s) <= MEAL_SLOTS.indexOf(slot)) continue;
+    sum += rec.used?.[pid] || 0;
+  }
+  return sum;
+}
+
+// Dove finirà l'avanzo: i prossimi pasti in programma che usano quell'ingrediente,
+// finché la quantità avanzata non è coperta.
+export function leftoverPlan(pid, qty, fromDayIdx, fromSlot, horizonDays = 7) {
+  const steps = [];
+  let remaining = qty;
+  const lastDay = Math.min(27, fromDayIdx + horizonDays);
+  for (let d = fromDayIdx; d <= lastDay && remaining > 0; d++) {
+    for (const slot of MEAL_SLOTS) {
+      if (d === fromDayIdx && MEAL_SLOTS.indexOf(slot) <= MEAL_SLOTS.indexOf(fromSlot)) continue;
+      for (const person of ['f', 'e']) {
+        if (!isPending(d, slot, person)) continue;
+        const week = weekOfDay(d);
+        const ing = mealIngredients(d, slot, person);
+        let q = 0;
+        for (const [pid0, v] of Object.entries(ing)) if (effectivePid(pid0, week) === pid) q += v;
+        if (q <= 0) continue;
+        const usedHere = Math.min(remaining, q);
+        remaining -= usedHere;
+        const r = mealRecipe(d, slot, person);
+        steps.push({
+          dayIdx: d, slot, person, qty: Math.round(usedHere),
+          recipe: r?.nameOverride || r?.name || '—',
+        });
+        if (remaining <= 0) break;
+      }
+      if (remaining <= 0) break;
+    }
+  }
+  return { steps, covered: remaining <= 0, remaining: Math.max(0, Math.round(remaining)) };
+}
+
+// Avanzi ancora da finire, con scadenza indicativa e destinazione prevista.
+export function activeLeftovers(now = todayISO()) {
+  const out = [];
+  for (const l of state.leftovers || []) {
+    const p = product(l.pid);
+    if (!p) continue;
+    const eaten = consumedAfter(l.pid, l.dayIdx, l.slot);
+    const remaining = Math.max(0, l.qty - eaten);
+    if (remaining <= 0) continue;                       // già riassorbito dai pasti successivi
+    const inPantry = state.pantry[l.pid] || 0;
+    const life = shelfLifeDays(p.category);
+    const useBy = addDays(l.fromISO, life);
+    const plan = leftoverPlan(l.pid, remaining, l.dayIdx, l.slot);
+    // Passi che cadono entro la scadenza: quelli oltre non salvano l'avanzo.
+    const inTime = plan.steps.filter(s => isoForDay(s.dayIdx) <= useBy);
+    const coveredInTime = inTime.reduce((s, x) => s + x.qty, 0) >= remaining;
+    out.push({
+      ...l, p, remaining,
+      available: Math.min(remaining, Math.round(inPantry)),
+      useBy, expired: useBy < now,
+      keepTip: KEEP_TIPS[p.category] || 'Tienilo in frigo in un contenitore chiuso.',
+      plan, inTime, coveredInTime,
+    });
+  }
+  return out.sort((a, b) => a.useBy.localeCompare(b.useBy));
+}
+
+// L'avanzo non c'è più (finito fuori pasto o buttato): esce anche dalla dispensa.
+export function closeLeftover(id, { consumeStock = true } = {}) {
+  const idx = (state.leftovers || []).findIndex(l => l.id === id);
+  if (idx < 0) return;
+  const l = state.leftovers[idx];
+  if (consumeStock) {
+    const eaten = consumedAfter(l.pid, l.dayIdx, l.slot);
+    const remaining = Math.max(0, l.qty - eaten);
+    if (remaining > 0) addStock(l.pid, -remaining);
+  }
+  state.leftovers.splice(idx, 1);
 }
 
 // --- pasti saltati ----------------------------------------------------------

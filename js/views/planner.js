@@ -1,13 +1,14 @@
 // Vista Piano ricettario: motivazioni dei pasti, copertura dispensa, scambio pasti, kcal extra.
 import { state, save } from '../core/store.js';
-import { esc, eur, fmtQty, onAction, openModal, closeModal, confirmModal, toast, fmtDateShort, fmtDayMonth, weekdayName, weekdayIndex, WEEKDAY_NAMES, todayISO } from '../core/dom.js';
+import { esc, eur, fmtQty, onAction, openModal, closeModal, confirmModal, toast, fmtDateShort, fmtDayMonth, weekdayName, weekdayIndex, WEEKDAY_NAMES, todayISO, addDays } from '../core/dom.js';
 import { pieceLabel } from '../data/portions.js';
 import {
   currentWeek, todayDayIndex, isoForDay, mealRecipe, mealIngredients, mealKcal, mealNutrition,
   weekCoverage, swapMeals, setMealRecipe, consumeMeal, undoMeal, MEAL_SLOTS,
   dayName, weekStartISO, weekEndISO, startDateForWeekday, setPlanStart,
-  skipMeal, unskipMeal, skipSummary, SKIP_REASONS, weekTotals,
+  skipMeal, unskipMeal, skipSummary, SKIP_REASONS, weekTotals, leftoverPlan,
 } from '../engine/planner.js';
+import { shelfLifeDays } from '../data/leftovers.js';
 import { isConsumed, isSkipped, mealKey, recipeNutrition } from '../engine/calc.js';
 import { mealReasons } from '../engine/reasons.js';
 import { SLOT_LABELS } from '../data/plan.js';
@@ -103,10 +104,16 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
         <button class="btn small ghost" data-action="unskipMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">↺ Rimetti in programma</button>`
       : `
         <button class="btn small ${done ? 'ghost' : person}" data-action="${done ? 'undoMeal' : 'consumeMeal'}" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">
-          ${done ? '↺ Annulla consumo' : '✓ Segna consumato'}
+          ${done ? '↺ Annulla consumo' : '✓ Consumato'}
         </button>
-        ${done ? '' : `<button class="btn small ghost" data-action="skipMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">🚫 Salto questo pasto</button>`}`}
+        ${done ? '' : `
+          <button class="btn small ghost" data-action="partialMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" title="Segna cosa è avanzato">🥗 Con avanzi</button>
+          <button class="btn small ghost" data-action="skipMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">🚫 Salto</button>`}`}
     </div>
+    ${done && state.mealConsumption[key]?.left ? `<div class="left-note">🥗 Avanzato: ${Object.entries(state.mealConsumption[key].left).map(([pid, q]) => {
+      const p = state.products.find(x => x.id === pid);
+      return esc(p?.name || pid) + ' ' + fmtQty(q, p?.unit || '');
+    }).join(' · ')} — resta in dispensa.</div>` : ''}
 
     <div class="meal-swap">
       <select data-change="changeRecipe" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">
@@ -341,6 +348,16 @@ function wire(container) {
       renderPlanner(container);
     },
     consumeMeal: (ds) => { consumeMeal(+ds.day, ds.slot, ds.person); save(); toast('Pasto segnato come consumato.', 'ok'); renderPlanner(container); },
+    partialMeal: async (ds) => {
+      const day = +ds.day, slot = ds.slot, person = ds.person;
+      const portions = await openPartialModal(day, slot, person);
+      if (!portions) return;
+      const left = consumeMeal(day, slot, person, portions);
+      save();
+      renderPlanner(container);
+      if (left) showLeftoverReport(left, day, slot, person);
+      else toast('Pasto consumato per intero: nessun avanzo da registrare.', 'ok');
+    },
     undoMeal: (ds) => { undoMeal(+ds.day, ds.slot, ds.person); save(); toast('Consumo annullato.'); renderPlanner(container); },
     openRecipe: (ds) => openRecipeModal(+ds.day, ds.slot, ds.person),
     changeRecipe: (ds, el) => {
@@ -423,6 +440,111 @@ function wire(container) {
       renderPlanner(container);
     },
   });
+}
+
+// Consumo parziale: per ogni ingrediente dici quanto ne hai davvero mangiato.
+// Quello che avanza non viene scalato dalla dispensa e resta disponibile.
+const PORTION_STEPS = [
+  { v: 1, label: 'Tutto' },
+  { v: 0.5, label: 'Metà' },
+  { v: 0, label: 'Avanzato' },
+];
+
+function openPartialModal(dayIdx, slot, person) {
+  const ing = mealIngredients(dayIdx, slot, person);
+  const entries = Object.entries(ing);
+  if (!entries.length) return Promise.resolve(null);
+  const who = person === 'f' ? state.settings.profileF : state.settings.profileE;
+  const r = mealRecipe(dayIdx, slot, person);
+
+  return new Promise((resolve) => {
+    const m = openModal(`
+      <h3>🥗 Cosa hai mangiato davvero?</h3>
+      <div class="modal-body">
+        <p style="margin-top:0">${esc(SLOT_LABELS[slot])} di ${esc(dayName(dayIdx).toLowerCase())} ${esc(fmtDayMonth(isoForDay(dayIdx)))} · <b>${esc(who)}</b> — ${esc(r?.nameOverride || r?.name || '')}</p>
+        <p class="faint">Quello che segni come avanzato non viene scalato dalla dispensa: resta lì e l'app te lo ridistribuisce sui pasti successivi che lo prevedono.</p>
+        <div class="portion-list">
+          ${entries.map(([pid, q]) => {
+            const p = state.products.find(x => x.id === pid);
+            const hint = pieceLabel(pid, q);
+            return `
+            <div class="portion-row" data-pid="${pid}">
+              <div style="flex:1;min-width:0">
+                <div style="font-weight:800;font-size:.85rem">${esc(p?.name || pid)}</div>
+                <div class="faint">${fmtQty(q, p?.unit || '')}${hint ? ' · ' + esc(hint) : ''}</div>
+              </div>
+              <div class="portion-chips">
+                ${PORTION_STEPS.map((s, i) => `<button class="chip portion-chip ${i === 0 ? 'on' : ''}" data-pid="${pid}" data-v="${s.v}">${s.label}</button>`).join('')}
+              </div>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn ghost" data-x="cancel">Annulla</button>
+        <button class="btn" data-x="ok">Conferma il consumo</button>
+      </div>`);
+
+    const portions = {};
+    for (const [pid] of entries) portions[pid] = 1;
+    m.addEventListener('click', (ev) => {
+      const chip = ev.target.closest('.portion-chip');
+      if (chip) {
+        portions[chip.dataset.pid] = +chip.dataset.v;
+        m.querySelectorAll(`.portion-chip[data-pid="${chip.dataset.pid}"]`).forEach(b => b.classList.toggle('on', b === chip));
+        return;
+      }
+      const b = ev.target.closest('[data-x]');
+      if (!b) return;
+      closeModal();
+      resolve(b.dataset.x === 'ok' ? portions : null);
+    });
+  });
+}
+
+// Racconta dove finiscono gli avanzi appena registrati.
+// Il valore mostrato è quello degli ingredienti avanzati: confrontare i totali della
+// settimana prima e dopo direbbe un'altra cosa, perché il pasto risulta comunque consumato.
+function showLeftoverReport(left, dayIdx, slot, person) {
+  let value = 0;
+  for (const [pid, qty] of Object.entries(left)) {
+    const p = state.products.find(x => x.id === pid);
+    if (p?.packQty > 0) value += (qty / p.packQty) * p.price;
+  }
+  value = Math.round(value * 100) / 100;
+
+  const rows = Object.entries(left).map(([pid, qty]) => {
+    const p = state.products.find(x => x.id === pid);
+    const plan = leftoverPlan(pid, qty, dayIdx, slot);
+    const useBy = addDays(isoForDay(dayIdx), shelfLifeDays(p?.category));
+    const inTime = plan.steps.filter(s => isoForDay(s.dayIdx) <= useBy);
+    const coveredInTime = inTime.reduce((s, x) => s + x.qty, 0) >= qty;
+    return { pid, p, qty, plan, useBy, inTime, coveredInTime };
+  });
+
+  const m = openModal(`
+    <h3>🥗 Avanzi registrati</h3>
+    <div class="modal-body">
+      ${rows.map(r => `
+        <div class="leftover-block">
+          <div class="leftover-title">${esc(r.p?.name || r.pid)} · <b>${fmtQty(r.qty, r.p?.unit || '')}</b> restano in dispensa</div>
+          ${r.plan.steps.length ? `
+            <div class="leftover-plan">
+              <b>Ridistribuito su:</b>
+              <ul>${r.plan.steps.map(s => `<li>${esc(dayName(s.dayIdx))} ${esc(fmtDayMonth(isoForDay(s.dayIdx)))} · ${esc(SLOT_LABELS[s.slot].toLowerCase())} di ${esc(s.person === 'f' ? state.settings.profileF : state.settings.profileE)} — ${fmtQty(s.qty, r.p?.unit || '')} in ${esc(s.recipe)}</li>`).join('')}</ul>
+            </div>`
+          : '<div class="leftover-plan faint">Nessun pasto in programma nei prossimi giorni prevede questo ingrediente: resterà in dispensa e abbasserà la prossima spesa.</div>'}
+          <div class="${r.coveredInTime ? 'faint' : 'warnline'}" style="margin-top:4px">
+            ${r.coveredInTime
+              ? `✓ Finisce entro il ${esc(fmtDateShort(r.useBy))}, cioè entro la scadenza consigliata.`
+              : `⚠ Da consumare entro il ${esc(fmtDateShort(r.useBy))}: i pasti in programma non lo esauriscono in tempo, valuta di usarlo in un altro piatto.`}
+          </div>
+        </div>`).join('')}
+      <p style="font-size:.85rem"><b>Valore di quello che non hai consumato:</b> ${eur(value)}. Resta in dispensa, quindi copre i pasti qui sopra senza ricomprarlo e abbassa la spesa delle prossime settimane.</p>
+      <p class="faint">Trovi gli avanzi da finire anche nel Segretario, con la scadenza consigliata.</p>
+    </div>
+    <div class="modal-actions"><button class="btn" data-x="ok">Ho capito</button></div>`);
+  m.addEventListener('click', (ev) => { if (ev.target.closest('[data-x]')) closeModal(); });
 }
 
 // Chiede motivo e ampiezza del salto: un pasto, entrambi i profili o l'intera giornata.

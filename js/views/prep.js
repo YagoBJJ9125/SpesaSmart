@@ -1,7 +1,8 @@
 // Vista Segretario: cosa fare oggi, cosa tirare fuori dal congelatore, cosa preparare stasera.
 import { state, save, product } from '../core/store.js';
 import { esc, fmtQty, fmtDayMonth, onAction, toast } from '../core/dom.js';
-import { todayDayIndex, consumeMeal, undoMeal, skipMeal, unskipMeal, mealIngredients, dayName, isoForDay, currentWeek, shoppingTrip } from '../engine/planner.js';
+import { SLOT_LABELS } from '../data/plan.js';
+import { todayDayIndex, consumeMeal, undoMeal, skipMeal, unskipMeal, mealIngredients, dayName, isoForDay, currentWeek, shoppingTrip, activeLeftovers, closeLeftover } from '../engine/planner.js';
 import { prepReminders, todayAgenda } from '../engine/prep.js';
 import { thawAgenda, markThawDone, undoThawDone, isFrozen } from '../engine/freezer.js';
 import { pieceLabel } from '../data/portions.js';
@@ -56,6 +57,7 @@ export function renderPrep(container) {
   const nextDayIdx = d + 1;
   const thaw = thawAgenda(d);
   const trip = shoppingTrip(currentWeek());
+  const leftovers = activeLeftovers();
   const openIng = state.ui.prepIngredients !== false;
 
   const urgentCount = thaw.now.length + thaw.today.length;
@@ -99,6 +101,33 @@ export function renderPrep(container) {
 
       <button class="btn ghost small" style="margin-top:10px" data-goto="settings">⚙️ Scegli cosa tieni in congelatore</button>
     </div>
+
+    ${leftovers.length ? `
+    <div class="card" style="margin-top:12px">
+      <div class="row between">
+        <h3 style="margin:0">🥗 Avanzi da finire</h3>
+        <span class="badge ${leftovers.some(l => l.expired) ? 'danger' : 'warn'}">${leftovers.length}</span>
+      </div>
+      <div class="faint" style="margin-top:4px">Ingredienti avanzati dai pasti: restano in dispensa e li ridistribuisco sui pasti che li prevedono.</div>
+      ${leftovers.map(l => `
+        <div class="leftover-item ${l.expired ? 'expired' : ''}">
+          <div style="flex:1;min-width:0">
+            <div class="leftover-title">${esc(l.p.name)} · <b>${fmtQty(l.remaining, l.p.unit)}</b>${pieceLabel(l.pid, l.remaining) ? ` <span class="faint">(${esc(pieceLabel(l.pid, l.remaining))})</span>` : ''}</div>
+            <div class="thaw-meta">Avanzato da ${esc(SLOT_LABELS[l.slot].toLowerCase())} di ${esc(dayName(l.dayIdx).toLowerCase())} ${esc(fmtDayMonth(l.fromISO))} · ${esc(l.person === 'f' ? state.settings.profileF : state.settings.profileE)}</div>
+            ${l.inTime.length ? `<div class="thaw-meta">→ Previsto in: ${l.inTime.slice(0, 3).map(s => `${esc(SLOT_LABELS[s.slot].toLowerCase())} di ${esc(dayName(s.dayIdx).toLowerCase())} (${fmtQty(s.qty, l.p.unit)})`).join(' · ')}</div>` : ''}
+            <div class="thaw-meta ${l.expired ? 'warnline' : l.coveredInTime ? '' : 'warnline'}">
+              ${l.expired ? `⚠ Da consumare entro ${esc(fmtDayMonth(l.useBy))}: controlla se è ancora buono.`
+                : l.coveredInTime ? `✓ Finisce entro ${esc(fmtDayMonth(l.useBy))}, in tempo.`
+                : `⚠ Da consumare entro ${esc(fmtDayMonth(l.useBy))}: i pasti in programma non lo esauriscono.`}
+            </div>
+            <div class="faint" style="margin-top:3px">${esc(l.keepTip)}</div>
+          </div>
+          <div class="row" style="gap:5px">
+            <button class="btn small ghost" data-action="leftoverDone" data-id="${l.id}" title="Finito o buttato: esce dalla dispensa">✓ Finito</button>
+            <button class="btn icon ghost" data-action="leftoverDismiss" data-id="${l.id}" title="Togli il promemoria">✕</button>
+          </div>
+        </div>`).join('')}
+    </div>` : ''}
 
     <div class="card" style="margin-top:12px">
       <div class="row between">
@@ -162,6 +191,14 @@ export function renderPrep(container) {
       renderPrep(container);
     },
     unskip: (ds) => { unskipMeal(d, ds.slot, ds.person); save(); toast('Pasto rimesso in programma.', 'ok'); renderPrep(container); },
+    leftoverDone: (ds) => {
+      closeLeftover(ds.id, { consumeStock: true });
+      save(); toast('Avanzo chiuso: tolto anche dalla dispensa.', 'ok'); renderPrep(container);
+    },
+    leftoverDismiss: (ds) => {
+      closeLeftover(ds.id, { consumeStock: false });
+      save(); toast('Promemoria rimosso: la dispensa resta invariata.'); renderPrep(container);
+    },
     doThaw: (ds) => { markThawDone(+ds.day, ds.pid); save(); toast('Segnato: è in frigo a scongelare.', 'ok'); renderPrep(container); },
     undoThaw: (ds) => { undoThawDone(+ds.day, ds.pid); save(); renderPrep(container); },
     toggleIngredients: () => { state.ui.prepIngredients = !openIng; save(); renderPrep(container); },

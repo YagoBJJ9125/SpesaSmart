@@ -1,7 +1,7 @@
 // Vista Dispensa: alimenti e casa&persona, con proiezione settimanale e controllo incrociato sulle modifiche manuali.
 import { state, save, product, addStock, manualSetStock } from '../core/store.js';
 import { esc, fmtQty, fmtDate, fmtDateShort, fmtDayMonth, plur, todayISO, onAction, toast, confirmModal } from '../core/dom.js';
-import { currentWeek, pantryProjection, weekCoverageSummary, weekStartISO, weekEndISO, shoppingTrip } from '../engine/planner.js';
+import { currentWeek, pantryProjection, weekCoverageSummary, weekStartISO, weekEndISO, shoppingTrip, activeLeftovers } from '../engine/planner.js';
 import { householdProjection, hhManualSetStock, hhDef } from '../engine/household.js';
 import { pieceLabel } from '../data/portions.js';
 
@@ -58,10 +58,11 @@ function coverageCardHtml(week) {
   </div>`;
 }
 
-function foodRowHtml(row) {
+function foodRowHtml(row, leftoverByPid) {
   const p = row.p;
   const tag = stockTag(row.have, row.need);
   const hint = pieceLabel(p.id, row.have);
+  const lo = leftoverByPid[p.id];
   return `
   <div class="pantry-item">
     <div>
@@ -70,6 +71,7 @@ function foodRowHtml(row) {
       <div class="stockbar">
         <span class="stock-tag ${tag.cls}">${tag.label}</span>
         ${row.subbedOut ? '<span class="badge info" style="margin-left:6px">sostituito questa sett.</span>' : ''}
+        ${lo ? `<span class="badge warn" style="margin-left:6px">di cui ${fmtQty(lo, p.unit)} avanzati</span>` : ''}
       </div>
     </div>
     <div class="pctrl">
@@ -138,7 +140,9 @@ export function renderPantry(container) {
     const rows = Object.values(proj)
       .filter(r => !q || r.p.name.toLowerCase().includes(q))
       .sort((a, b) => a.p.category.localeCompare(b.p.category) || a.p.name.localeCompare(b.p.name));
-    list.innerHTML = rows.map(foodRowHtml).join('') || '<div class="empty-state">Nessun prodotto trovato.</div>';
+    const leftoverByPid = {};
+    for (const l of activeLeftovers()) leftoverByPid[l.pid] = (leftoverByPid[l.pid] || 0) + l.remaining;
+    list.innerHTML = rows.map(r => foodRowHtml(r, leftoverByPid)).join('') || '<div class="empty-state">Nessun prodotto trovato.</div>';
   } else {
     const rows = householdProjection(week).filter(r => !q || r.def.name.toLowerCase().includes(q));
     list.innerHTML = rows.map(hhRowHtml).join('') || '<div class="empty-state">Nessun articolo attivo. Attivali dalla sezione Casa &amp; persona.</div>';

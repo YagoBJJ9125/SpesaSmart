@@ -61,6 +61,7 @@ export function defaultState() {
     purchaseLog: [],                     // [{pid, qty, at, week}] acquisti registrati
     mealConsumption: {},                 // {'day:slot:person': {at, used}}
     mealSkips: {},                       // {'day:slot:person': {at, reason, recipe, kcal, cost}} pasti non fatti in casa
+    leftovers: [],                       // [{id, pid, qty, dayIdx, slot, person, at, fromISO}] ingredienti avanzati da un pasto
     substitutions: {},                   // {[week]: {origPid: newPid}}
     packOverrides: {},                   // {[week]: {rowKey: packs}}
     rowOverrides: {},                    // {[week]: {rowKey: {packQty, price}}} formato/prezzo reali trovati al supermercato
