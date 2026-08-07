@@ -1,5 +1,5 @@
 {
   "version": "15.0.1",
   "name": "SpesaSmart modulare",
-  "notes": "Verifica dell'aggiornamento automatico end-to-end."
+  "notes": "Riscrittura modulare: aggiornamento automatico via version.json, piano pasti con motivazioni, sostituzioni in spesa, dispensa con controllo incrociato, casa & persona separata dal budget alimentare."
 }
