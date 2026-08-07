@@ -1,7 +1,7 @@
 // Vista Dashboard: colpo d'occhio su budget, kcal, dispensa e casa.
 import { state } from '../core/store.js';
 import { $, esc, eur, onAction, fmtDate } from '../core/dom.js';
-import { currentWeek, todayDayIndex, weekTotals, stockAlerts, mealRecipe, mealKcal, isoForDay } from '../engine/planner.js';
+import { currentWeek, todayDayIndex, weekTotals, stockAlerts, mealRecipe, mealKcal, isoForDay, dayName, weekStartISO, weekEndISO } from '../engine/planner.js';
 import { weekDietSummary } from '../engine/reasons.js';
 import { householdDue, householdMonthlyEstimate, householdForecast, householdWeekSummary } from '../engine/household.js';
 import { isConsumed } from '../engine/calc.js';
@@ -36,7 +36,8 @@ export function renderDashboard(container) {
     <div class="row between" style="margin-bottom:12px">
       <div>
         <h2 style="margin:0">Ciao! Ecco la settimana ${week}</h2>
-        <div class="muted" style="font-size:.85rem">${esc(day?.name || '')} · ${fmtDate(isoForDay(d))}</div>
+        <div class="muted" style="font-size:.85rem">${esc(dayName(d))} · ${fmtDate(isoForDay(d))}</div>
+        <div class="faint">Settimana dal ${fmtDate(weekStartISO(week))} al ${fmtDate(weekEndISO(week))}</div>
       </div>
       <button class="btn secondary" data-goto="planner">Vai al piano →</button>
     </div>

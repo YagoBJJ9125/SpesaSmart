@@ -1,9 +1,11 @@
 // Vista Piano ricettario: motivazioni dei pasti, copertura dispensa, scambio pasti, kcal extra.
 import { state, save } from '../core/store.js';
-import { esc, eur, onAction, openModal, closeModal, confirmModal, toast } from '../core/dom.js';
+import { esc, eur, fmtQty, onAction, openModal, closeModal, confirmModal, toast, fmtDateShort, fmtDayMonth, weekdayName, weekdayIndex, WEEKDAY_NAMES, todayISO } from '../core/dom.js';
+import { pieceLabel } from '../data/portions.js';
 import {
   currentWeek, todayDayIndex, isoForDay, mealRecipe, mealIngredients, mealKcal, mealNutrition,
   weekCoverage, swapMeals, setMealRecipe, consumeMeal, undoMeal, MEAL_SLOTS,
+  dayName, weekStartISO, weekEndISO, startDateForWeekday, setPlanStart,
 } from '../engine/planner.js';
 import { isConsumed, mealKey } from '../engine/calc.js';
 import { mealReasons } from '../engine/reasons.js';
@@ -43,7 +45,7 @@ function swapCandidates(excludeDay, excludeSlot, person) {
         if (d === excludeDay && slot === excludeSlot) continue;
         const r = mealRecipe(d, slot, person);
         if (!r) continue;
-        items.push({ day: d, slot, label: `${state.plan[d].name} · ${SLOT_LABELS[slot]} — ${r.name}` });
+        items.push({ day: d, slot, label: `${dayName(d)} ${fmtDayMonth(isoForDay(d))} · ${SLOT_LABELS[slot]} — ${r.name}` });
       }
     }
     if (items.length) groups.push({ week: w, items });
@@ -76,7 +78,10 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
     <div class="coverage-row ${cov?.status === 'ok' ? 'ok' : 'missing'}">
       ${cov?.status === 'ok' ? '✓ Hai già tutto in dispensa' : `⚠ Mancano ${cov?.missing.length} ingredienti`}
     </div>
-    ${cov?.status !== 'ok' && cov?.missing.length ? `<div class="missing-list">${cov.missing.map(m => esc(m.name) + ' (manca ' + Math.round(m.need - m.have) + ')').join(' · ')}</div>` : ''}
+    ${cov?.status !== 'ok' && cov?.missing.length ? `<div class="missing-list">${cov.missing.map(m => {
+      const unit = state.products.find(x => x.id === m.pid)?.unit || '';
+      return esc(m.name) + ' (manca ' + fmtQty(m.need - m.have, unit) + ')';
+    }).join(' · ')}</div>` : ''}
 
     <button class="reasons-toggle" data-action="toggleReasons" data-key="${rKey}">${showReasons ? '▾' : '▸'} Perché questo pasto?</button>
     ${showReasons ? `<ul class="reasons-list">${reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
@@ -110,11 +115,37 @@ export function renderPlanner(container) {
   const { coverage } = weekCoverage(week);
   const today = todayDayIndex();
 
+  const startISO = state.settings.planStartDate;
+
   container.innerHTML = `
     <div class="section-title"><h2>📅 Piano ricettario</h2></div>
 
-    <div class="pill-select" style="margin-bottom:10px">
-      ${[1, 2, 3, 4].map(w => `<button class="pill ${w === week ? 'active' : ''}" data-action="setWeek" data-week="${w}">Settimana ${w}</button>`).join('')}
+    <div class="card tight start-card">
+      <h3 style="margin-bottom:6px">🗓 Da quando parte la settimana</h3>
+      <div class="muted" style="font-size:.8rem;margin-bottom:10px">
+        La settimana 1 comincia il giorno che scegli qui: se fai la spesa di venerdì, imposta venerdì e tutto il piano (spesa, dispensa, copertura) si allinea da solo.
+      </div>
+      <div class="weekday-picker">
+        ${[1, 2, 3, 4, 5, 6, 0].map(i => `<button class="pill ${weekdayIndex(startISO) === i ? 'active' : ''}" data-action="setStartWeekday" data-wd="${i}">${esc(WEEKDAY_NAMES[i].slice(0, 3))}</button>`).join('')}
+      </div>
+      <div class="start-row">
+        <div class="field" style="flex:1;min-width:170px">
+          <label>Primo giorno del piano</label>
+          <input type="date" value="${startISO}" data-change="setStartDate">
+        </div>
+        <button class="btn secondary small" data-action="startToday">Fai partire da oggi</button>
+      </div>
+      <div class="faint" style="margin-top:8px">
+        Inizio: <b>${esc(fmtDateShort(startISO))}</b> · oggi è <b>${esc(fmtDateShort(todayISO()))}</b>, giorno ${today + 1} del piano (settimana ${Math.floor(today / 7) + 1}).
+      </div>
+    </div>
+
+    <div class="pill-select" style="margin:12px 0 10px">
+      ${[1, 2, 3, 4].map(w => `
+        <button class="pill ${w === week ? 'active' : ''}" data-action="setWeek" data-week="${w}">
+          Settimana ${w}
+          <span class="sub">${esc(fmtDayMonth(weekStartISO(w)))} – ${esc(fmtDayMonth(weekEndISO(w)))}</span>
+        </button>`).join('')}
     </div>
 
     <div class="card tight">
@@ -147,10 +178,15 @@ export function renderPlanner(container) {
     <div class="day-strip" style="margin-top:12px">
       ${dayNamesOfWeek(week).map(d => `
         <button class="day-pill ${d === dayIdx ? 'active' : ''} ${d === today ? 'today' : ''}" data-action="setDay" data-day="${d}">
-          <div class="dname">${state.plan[d].name.slice(0, 3)}</div>
+          <div class="dname">${esc(dayName(d).slice(0, 3))}</div>
           <div class="dnum">${new Date(isoForDay(d) + 'T12:00:00').getDate()}</div>
           ${state.plan[d].gymF ? '<span class="dot" title="Allenamento"></span>' : ''}
         </button>`).join('')}
+    </div>
+
+    <div class="row between" style="margin:6px 0 2px">
+      <h3 style="margin:0;font-size:.95rem">${esc(dayName(dayIdx))} ${esc(fmtDayMonth(isoForDay(dayIdx)))}${dayIdx === today ? ' · <span class="badge ok">oggi</span>' : ''}</h3>
+      <span class="faint">giorno ${dayIdx + 1} di 28</span>
     </div>
 
     <div id="dayMeals">
@@ -168,8 +204,24 @@ export function renderPlanner(container) {
   wire(container);
 }
 
+// Sposta l'inizio del piano e riporta la vista sul giorno di oggi.
+function applyStart(container, iso, msg) {
+  if (!setPlanStart(iso)) { toast('Data non valida.', 'warn'); return; }
+  state.ui.plannerDay = todayDayIndex();
+  state.ui.week = currentWeek();
+  save();
+  toast(msg, 'ok');
+  renderPlanner(container);
+}
+
 function wire(container) {
   onAction(container, {
+    setStartDate: (ds, el) => applyStart(container, el.value, `Piano spostato a ${fmtDateShort(el.value)}.`),
+    setStartWeekday: (ds) => {
+      const iso = startDateForWeekday(+ds.wd);
+      applyStart(container, iso, `La settimana ora parte di ${weekdayName(iso).toLowerCase()} (${fmtDateShort(iso)}).`);
+    },
+    startToday: () => applyStart(container, todayISO(), 'Il piano parte da oggi.'),
     setWeek: (ds) => { state.ui.week = +ds.week; state.ui.plannerDay = (state.ui.week - 1) * 7; save(); renderPlanner(container); },
     setDay: (ds) => { state.ui.plannerDay = +ds.day; save(); renderPlanner(container); },
     toggleReasons: (ds) => {
@@ -223,10 +275,14 @@ function openRecipeModal(dayIdx, slot, person) {
         ${(r.tags || []).map(t => `<span class="chip on">${esc(t)}</span>`).join('')}
       </div>
       <p><b>Ingredienti (porzione di oggi):</b></p>
-      <div class="row">${Object.entries(ing).map(([pid, q]) => {
+      <ul class="ing-list">${Object.entries(ing).map(([pid, q]) => {
         const p = state.products.find(x => x.id === pid);
-        return `<span class="chip">${esc(p?.name || pid)}: ${Math.round(q)}${esc(p?.unit || '')}</span>`;
-      }).join('')}</div>
+        const hint = pieceLabel(pid, q, true);
+        return `<li><span class="ing-name">${esc(p?.name || pid)}</span>
+          <span class="ing-qty">${fmtQty(q, p?.unit || '')}</span>
+          ${hint ? `<span class="ing-hint">${esc(hint)}</span>` : ''}</li>`;
+      }).join('')}</ul>
+      <p class="faint">Le equivalenze in pezzi sono indicative: servono a non doverti mettere a pesare tutto.</p>
       <p style="margin-top:10px"><b>Preparazione:</b></p>
       <ol>${(r.instructionsOverride || r.instructions || []).map(i => `<li>${esc(i)}</li>`).join('')}</ol>
       <p class="faint">${esc(r.source || '')}</p>

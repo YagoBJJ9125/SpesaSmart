@@ -1,5 +1,5 @@
 {
-  "version": "15.0.1",
+  "version": "15.2.0",
   "name": "SpesaSmart modulare",
-  "notes": "Riscrittura modulare: aggiornamento automatico via version.json, piano pasti con motivazioni, sostituzioni in spesa, dispensa con controllo incrociato, casa & persona separata dal budget alimentare."
+  "notes": "Inizio settimana scelto da te con date reali, spesa con prezzi/formati/quantità modificabili e conferma del giro di spesa con verifica di copertura, riepilogo copertura in cima alla dispensa, Segretario con promemoria di scongelamento, ingredienti anche in pezzi, fondo pagina non più tagliato."
 }

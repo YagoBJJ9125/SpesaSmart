@@ -1,11 +1,17 @@
-// Vista Spesa settimanale: righe da acquistare, sostituzioni, aggiunte manuali, budget combinato.
+// Vista Spesa settimanale: righe da acquistare con prezzo e formato reali, sostituzioni,
+// aggiunte manuali, budget combinato e chiusura del giro di spesa con verifica di copertura.
 import { state, save, product } from '../core/store.js';
-import { esc, eur, fmtQty, onAction, toast, confirmModal } from '../core/dom.js';
+import { esc, eur, fmtQty, fmtNum, plur, fmtDateShort, fmtDayMonth, onAction, toast, confirmModal, openModal, closeModal } from '../core/dom.js';
 import {
-  currentWeek, shoppingRows, setRowStatus, setRowPacks, substituteProduct, weekTotals,
-  stockAlerts, addManualPurchase, removeManualPurchase,
+  currentWeek, shoppingRows, setRowStatus, setRowPacks, setRowQty, setRowUnit, resetRowUnit,
+  saveRowUnitAsDefault, substituteProduct, weekTotals, stockAlerts, addManualPurchase, removeManualPurchase,
+  shoppingTrip, setShoppingTrip, confirmShoppingTrip, unconfirmShoppingTrip, tripCoverage,
+  weekStartISO, weekEndISO, setPlanStart, currentWeek as curWeek,
 } from '../engine/planner.js';
 import { householdWeekSummary, cycleHouseholdRow, addManualHousehold, removeManualHousehold } from '../engine/household.js';
+
+// Righe con il pannello prezzo/quantità aperto (sopravvive ai re-render).
+const openEdit = new Set();
 
 function statusLabel(s) { return s === 'bought' ? '✔ Nel carrello' : s === 'pantry' ? '📦 Già in dispensa' : '⬜ Da comprare'; }
 function nextStatus(s) { return s === 'todo' ? 'bought' : s === 'bought' ? 'pantry' : 'todo'; }
@@ -21,28 +27,67 @@ function subSelector(row, week) {
     </select>`;
 }
 
+// Pannello di modifica: quello che hai davvero trovato al supermercato.
+function rowEditor(row, week) {
+  const listino = `${fmtQty(row.p.packQty, row.p.unit)} a ${eur(row.p.price)}`;
+  return `
+  <div class="row-edit">
+    <div class="row-edit-grid">
+      <div class="field">
+        <label>Formato confezione</label>
+        <div class="input-suffix"><input type="number" min="1" step="10" value="${row.packQty}" data-change="unitQtySet" data-key="${row.key}" data-week="${week}"><span>${esc(row.p.unit)}</span></div>
+      </div>
+      <div class="field">
+        <label>Prezzo a confezione</label>
+        <div class="input-suffix"><input type="number" min="0" step="0.01" value="${row.price}" data-change="unitPriceSet" data-key="${row.key}" data-week="${week}"><span>€</span></div>
+      </div>
+      <div class="field">
+        <label>Confezioni</label>
+        <input type="number" min="0" step="0.5" value="${row.packs}" data-change="packSet" data-key="${row.key}" data-week="${week}">
+      </div>
+      <div class="field">
+        <label>Totale che porti a casa</label>
+        <div class="input-suffix"><input type="number" min="0" step="10" value="${row.qty}" data-change="totQtySet" data-key="${row.key}" data-week="${week}"><span>${esc(row.p.unit)}</span></div>
+      </div>
+    </div>
+    <div class="row-edit-foot">
+      <span class="faint">Listino: ${esc(listino)}${row.customUnit ? ' · <b>modificato per questa settimana</b>' : ''}</span>
+      <span class="row-edit-actions">
+        ${row.customUnit ? `<button class="sub-link" data-action="resetUnit" data-key="${row.key}" data-week="${week}">↺ Torna al listino</button>
+        <button class="sub-link" data-action="saveUnitDefault" data-key="${row.key}" data-week="${week}">📌 Rendi predefinito</button>` : ''}
+      </span>
+    </div>
+  </div>`;
+}
+
 function rowHtml(row, week) {
+  const editing = openEdit.has(row.key);
   return `
   <div class="shop-row ${row.status}">
-    <div>
-      <div class="pname">${esc(row.p.name)} ${row.kind === 'manual' ? '<span class="manual-badge">manuale</span>' : ''}</div>
+    <div class="shop-main">
+      <div class="pname">${esc(row.p.name)} ${row.kind === 'manual' ? '<span class="manual-badge">manuale</span>' : ''}${row.customUnit ? '<span class="manual-badge alt">prezzo/formato tuo</span>' : ''}</div>
       <div class="pmeta">
-        <span>Serve: ${fmtQty(row.need, row.p.unit)}</span>
-        <span>In dispensa: ${fmtQty(row.have, row.p.unit)}</span>
+        ${row.kind === 'manual' ? '' : `<span>Serve: ${fmtQty(row.need, row.p.unit)}</span><span>In dispensa: ${fmtQty(row.have, row.p.unit)}</span>`}
         ${row.missing > 0 ? `<span class="badge warn">manca ${fmtQty(row.missing, row.p.unit)}</span>` : ''}
+      </div>
+      <div class="pmeta">
+        <span class="qty-chip">${fmtNum(row.packs)}× ${fmtQty(row.packQty, row.p.unit)} = <b>${fmtQty(row.qty, row.p.unit)}</b></span>
+        <span class="qty-chip">${eur(row.price)}/conf.</span>
       </div>
       ${subSelector(row, week)}
     </div>
     <div class="pctrl">
       <div class="stepper">
         <button data-action="packDelta" data-key="${row.key}" data-week="${week}" data-delta="-1">−</button>
-        <input type="number" min="0" value="${row.packs}" data-change="packSet" data-key="${row.key}" data-week="${week}">
+        <input type="number" min="0" step="0.5" value="${row.packs}" data-change="packSet" data-key="${row.key}" data-week="${week}">
         <button data-action="packDelta" data-key="${row.key}" data-week="${week}" data-delta="1">+</button>
       </div>
-      <span class="muted" style="font-size:.72rem">${eur(row.cost)}</span>
+      <span class="muted" style="font-size:.78rem;font-weight:800">${eur(row.cost)}</span>
+      <button class="btn icon ghost ${editing ? 'on' : ''}" data-action="toggleEdit" data-key="${row.key}" title="Modifica prezzo e quantità">✎</button>
       <button class="status-btn ${row.status}" data-action="cycleStatus" data-key="${row.key}" data-week="${week}">${statusLabel(row.status)}</button>
       ${row.kind === 'manual' ? `<button class="btn icon ghost" data-action="delManual" data-id="${row.key.slice(2)}" title="Rimuovi">✕</button>` : ''}
     </div>
+    ${editing ? rowEditor(row, week) : ''}
   </div>`;
 }
 
@@ -57,6 +102,45 @@ function hhRowHtml(r, week) {
       <button class="status-btn ${r.status}" data-action="hhCycle" data-week="${week}" data-key="${r.key}">${statusLabel(r.status)}</button>
       ${r.manual ? `<button class="btn icon ghost" data-action="delManualHh" data-id="${r.id}" title="Rimuovi">✕</button>` : ''}
     </div>
+  </div>`;
+}
+
+// Card del giro di spesa: quando l'hai fatta, quando torni, e la conferma finale.
+function tripCard(week) {
+  const trip = shoppingTrip(week);
+  const cov = tripCoverage(week);
+  const misaligned = trip.date !== weekStartISO(week);
+  return `
+  <div class="card trip-card">
+    <div class="row between">
+      <h3 style="margin:0">🧾 Giro di spesa — settimana ${week}</h3>
+      ${trip.confirmed ? '<span class="badge ok">confermata</span>' : '<span class="badge neutral">da confermare</span>'}
+    </div>
+    <div class="trip-dates">
+      <div class="field">
+        <label>Ho fatto la spesa il</label>
+        <input type="date" value="${trip.date}" data-change="tripDate" data-week="${week}">
+      </div>
+      <div class="field">
+        <label>Prossima spesa prevista</label>
+        <input type="date" value="${trip.nextDate}" data-change="tripNext" data-week="${week}">
+      </div>
+    </div>
+    <div class="faint" style="margin-top:8px">
+      Questa spesa deve coprire <b>${cov.days} giorni</b> (${esc(fmtDateShort(trip.date))} → ${esc(fmtDateShort(trip.nextDate))}) e <b>${cov.meals} pasti</b> ancora da consumare.
+    </div>
+    ${misaligned ? `
+      <div class="notice info" style="margin-top:10px">
+        <div>Il piano della settimana ${week} parte il ${esc(fmtDateShort(weekStartISO(week)))}, ma la spesa è del ${esc(fmtDateShort(trip.date))}.
+        <button class="sub-link" data-action="alignPlan" data-week="${week}">Allinea il piano a questa data →</button></div>
+      </div>` : ''}
+    <div class="row" style="margin-top:12px">
+      ${trip.confirmed ? `
+        <button class="btn secondary" data-action="checkTrip" data-week="${week}">🔍 Riverifica copertura</button>
+        <button class="btn ghost" data-action="unconfirmTrip" data-week="${week}">↺ Riapri il giro</button>`
+      : `<button class="btn" data-action="confirmTrip" data-week="${week}">✅ Ho finito la spesa — verifica</button>`}
+    </div>
+    ${trip.confirmed ? `<div class="faint" style="margin-top:6px">Confermata il ${esc(fmtDateShort(trip.confirmedAt.slice(0, 10)))} · spesa registrata ${eur(cov.spent)}</div>` : ''}
   </div>`;
 }
 
@@ -77,10 +161,16 @@ export function renderShopping(container) {
   container.innerHTML = `
     <div class="section-title"><h2>🛒 Spesa settimanale</h2></div>
     <div class="pill-select" style="margin-bottom:10px">
-      ${[1, 2, 3, 4].map(w => `<button class="pill ${w === week ? 'active' : ''}" data-action="setWeek" data-week="${w}">Settimana ${w}</button>`).join('')}
+      ${[1, 2, 3, 4].map(w => `
+        <button class="pill ${w === week ? 'active' : ''}" data-action="setWeek" data-week="${w}">
+          Settimana ${w}
+          <span class="sub">${esc(fmtDayMonth(weekStartISO(w)))} – ${esc(fmtDayMonth(weekEndISO(w)))}</span>
+        </button>`).join('')}
     </div>
 
-    <div class="budget-hero">
+    ${tripCard(week)}
+
+    <div class="budget-hero" style="margin-top:12px">
       <div class="row between">
         <div>
           <div class="faint">SPESA SETTIMANA ${week} (alimenti + casa &amp; persona)</div>
@@ -102,7 +192,11 @@ export function renderShopping(container) {
       ${hhSummary.total > 0 ? '<div class="faint" style="margin-top:6px">Il totale casa &amp; persona sale solo nelle settimane in cui è previsto un ciclo d\'acquisto: è normale, non è uno sforamento del budget alimentare.</div>' : ''}
     </div>
 
-    ${alerts.length ? `<div class="notice warn" style="margin-top:10px">⚠ ${alerts.length} prodotti rischiano di finire prima di fine settimana anche con questa lista: controlla le quantità sotto.</div>` : ''}
+    ${alerts.length ? `<div class="notice warn" style="margin-top:10px">⚠ ${plur(alerts.length, 'prodotto rischia', 'prodotti rischiano')} di finire prima di fine settimana anche con questa lista: controlla le quantità sotto.</div>` : ''}
+
+    <div class="notice info" style="margin-top:10px">
+      <div>Al supermercato il formato o il prezzo non corrispondono? Tocca <b>✎</b> sulla riga e correggi confezione, prezzo e quantità reali: dispensa, budget e copertura si ricalcolano su quello che hai davvero comprato.</div>
+    </div>
 
     <div class="card" style="margin-top:12px">
       <h3>Aggiungi un prodotto alimentare</h3>
@@ -138,9 +232,105 @@ export function renderShopping(container) {
       </div>
       <button class="btn secondary small" style="margin-top:10px" data-goto="household">Gestisci articoli casa &amp; persona →</button>
     </div>
+
+    <div class="card end-cta" style="margin-top:14px">
+      <h3>Hai finito?</h3>
+      <p class="faint" style="margin:0 0 10px">Conferma il giro di spesa: controllo se quello che hai messo nel carrello basta per tutti i pasti fino a ${esc(fmtDateShort(shoppingTrip(week).nextDate))}.</p>
+      <button class="btn" style="width:100%;justify-content:center" data-action="confirmTrip" data-week="${week}">✅ Conferma la spesa e verifica la copertura</button>
+    </div>
   `;
 
   wire(container, week);
+}
+
+// --- conferma del giro di spesa ---------------------------------------------
+function coverageModalHtml(cov, week) {
+  const trip = cov.trip;
+  const head = cov.ok
+    ? `<div class="notice" style="margin-bottom:10px"><div>✅ <b>Copertura completa.</b> Con quello che hai in dispensa arrivi a ${esc(fmtDateShort(trip.nextDate))} senza buchi: tutti i ${cov.meals} pasti del periodo sono coperti.</div></div>`
+    : `<div class="notice warn" style="margin-bottom:10px"><div>⚠ <b>${plur(cov.missing.length, 'prodotto non basta', 'prodotti non bastano')}</b> per arrivare a ${esc(fmtDateShort(trip.nextDate))}. Sotto trovi quanto manca davvero.</div></div>`;
+
+  const list = cov.missing.length ? `
+    <table class="cov-table">
+      <thead><tr><th>Prodotto</th><th>Serve</th><th>Hai</th><th>Manca</th><th></th></tr></thead>
+      <tbody>
+        ${cov.missing.map(m => `
+          <tr>
+            <td>${esc(m.name)}</td>
+            <td>${fmtQty(m.need, m.unit)}</td>
+            <td>${fmtQty(m.have, m.unit)}</td>
+            <td><b>${fmtQty(m.missing, m.unit)}</b></td>
+            <td>${m.inList ? '<span class="badge info">ancora in lista</span>' : '<span class="badge danger">non in lista</span>'}</td>
+          </tr>`).join('')}
+      </tbody>
+    </table>` : '';
+
+  return `
+    <h3>Spesa del ${esc(fmtDateShort(trip.date))}</h3>
+    <div class="modal-body">
+      ${head}
+      <div class="cov-figures">
+        <div><span class="faint">Periodo coperto</span><b>${cov.days} giorni</b></div>
+        <div><span class="faint">Pasti nel periodo</span><b>${cov.meals}</b></div>
+        <div><span class="faint">Spesa registrata</span><b>${eur(cov.spent)}</b></div>
+      </div>
+      ${list}
+      ${cov.notCovered.length ? `<p class="faint">I prodotti segnati <b>non in lista</b> non sono coperti nemmeno dagli acquisti ancora da fare: aggiungili dalla spesa o sposta i pasti che li usano.</p>` : ''}
+      ${!cov.ok && !cov.notCovered.length ? `<p class="faint">Tutti i buchi sono già coperti dagli articoli rimasti "da comprare" in lista: completali e la settimana torna a posto.</p>` : ''}
+    </div>
+    <div class="modal-actions">
+      <button class="btn secondary" data-x="pantry">Apri la dispensa</button>
+      <button class="btn" data-x="ok">Chiudi</button>
+    </div>`;
+}
+
+function showCoverage(week) {
+  const cov = tripCoverage(week);
+  const m = openModal(coverageModalHtml(cov, week));
+  m.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-x]');
+    if (!b) return;
+    closeModal();
+    if (b.dataset.x === 'pantry') window.SpesaSmart.goTo('pantry');
+  });
+}
+
+// Chiede cosa fare degli articoli ancora "da comprare" prima di chiudere il giro.
+function askPending(pending) {
+  return new Promise((resolve) => {
+    const m = openModal(`
+      <h3>${plur(pending.length, 'articolo è ancora', 'articoli sono ancora')} "da comprare"</h3>
+      <div class="modal-body">
+        <p>Li hai presi ma non li hai spuntati, oppure li hai lasciati a scaffale?</p>
+        <div class="row" style="gap:6px">${pending.slice(0, 12).map(r => `<span class="chip">${esc(r.p.name)}</span>`).join('')}${pending.length > 12 ? `<span class="chip">+${pending.length - 12}</span>` : ''}</div>
+      </div>
+      <div class="modal-actions" style="flex-wrap:wrap">
+        <button class="btn ghost" data-x="cancel">Annulla</button>
+        <button class="btn secondary" data-x="skip">Non li ho presi</button>
+        <button class="btn" data-x="all">Li ho presi tutti</button>
+      </div>`);
+    m.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-x]');
+      if (!b) return;
+      closeModal();
+      resolve(b.dataset.x);
+    });
+  });
+}
+
+async function doConfirmTrip(container, week) {
+  const pending = shoppingRows(week).filter(r => r.status === 'todo' && r.packs > 0);
+  if (pending.length) {
+    const choice = await askPending(pending);
+    if (choice === 'cancel') return;
+    if (choice === 'all') {
+      for (const r of pending) setRowStatus(week, r.key, 'bought');
+    }
+  }
+  confirmShoppingTrip(week);
+  save();
+  renderShopping(container);
+  showCoverage(week);
 }
 
 function wire(container, week) {
@@ -175,6 +365,18 @@ function wire(container, week) {
       setRowPacks(+ds.week, ds.key, Math.max(0, row.packs + (+ds.delta)));
       save(); renderShopping(container);
     },
+    toggleEdit: (ds) => {
+      if (openEdit.has(ds.key)) openEdit.delete(ds.key); else openEdit.add(ds.key);
+      renderShopping(container);
+    },
+    resetUnit: (ds) => {
+      resetRowUnit(+ds.week, ds.key);
+      save(); toast('Formato e prezzo riportati al listino.'); renderShopping(container);
+    },
+    saveUnitDefault: (ds) => {
+      saveRowUnitAsDefault(+ds.week, ds.key);
+      save(); toast('Salvato come valore predefinito del prodotto.', 'ok'); renderShopping(container);
+    },
     delManual: async (ds) => {
       const ok = await confirmModal({ title: 'Rimuovere il prodotto?', body: 'Verrà tolto dalla lista della spesa di questa settimana.', okLabel: 'Rimuovi', danger: true });
       if (!ok) return;
@@ -196,9 +398,53 @@ function wire(container, week) {
     },
 
     packSet: (ds, el) => {
-      setRowPacks(+ds.week, ds.key, Math.max(0, Math.round(+el.value || 0)));
+      setRowPacks(+ds.week, ds.key, Math.max(0, +el.value || 0));
       save(); renderShopping(container);
     },
+    totQtySet: (ds, el) => {
+      setRowQty(+ds.week, ds.key, Math.max(0, +el.value || 0));
+      save(); renderShopping(container);
+    },
+    unitQtySet: (ds, el) => {
+      const v = Math.round(+el.value || 0);
+      if (v <= 0) { toast('Il formato deve essere maggiore di zero.', 'warn'); renderShopping(container); return; }
+      setRowUnit(+ds.week, ds.key, { packQty: v });
+      save(); renderShopping(container);
+    },
+    unitPriceSet: (ds, el) => {
+      setRowUnit(+ds.week, ds.key, { price: Math.max(0, +el.value || 0) });
+      save(); renderShopping(container);
+    },
+
+    tripDate: (ds, el) => {
+      if (!el.value) return;
+      setShoppingTrip(+ds.week, { date: el.value });
+      save(); renderShopping(container);
+    },
+    tripNext: (ds, el) => {
+      if (!el.value) return;
+      const trip = setShoppingTrip(+ds.week, { nextDate: el.value });
+      state.settings.shopCadenceDays = Math.max(1, Math.round((new Date(trip.nextDate) - new Date(trip.date)) / 86400000));
+      save(); renderShopping(container);
+    },
+    alignPlan: async (ds) => {
+      const w = +ds.week;
+      const trip = shoppingTrip(w);
+      const ok = await confirmModal({
+        title: 'Allineare il piano alla spesa?',
+        body: `La settimana ${w} partirà dal <b>${esc(fmtDateShort(trip.date))}</b> e tutte le altre settimane si sposteranno di conseguenza. I pasti già segnati come consumati restano dove sono nel piano.`,
+        okLabel: 'Allinea il piano',
+      });
+      if (!ok) return;
+      const newStart = new Date(trip.date + 'T12:00:00');
+      newStart.setDate(newStart.getDate() - (w - 1) * 7);
+      setPlanStart(`${newStart.getFullYear()}-${String(newStart.getMonth() + 1).padStart(2, '0')}-${String(newStart.getDate()).padStart(2, '0')}`);
+      state.ui.week = curWeek();
+      save(); toast('Piano allineato al giorno della spesa.', 'ok'); renderShopping(container);
+    },
+    confirmTrip: (ds) => doConfirmTrip(container, +ds.week),
+    checkTrip: (ds) => showCoverage(+ds.week),
+    unconfirmTrip: (ds) => { unconfirmShoppingTrip(+ds.week); save(); renderShopping(container); },
 
     subProduct: (ds, el) => {
       substituteProduct(+ds.week, ds.orig, el.value);

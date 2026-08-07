@@ -3,6 +3,7 @@ import { PRODUCTS } from '../data/products.js';
 import { RECIPES } from '../data/recipes.js';
 import { BASE_PLAN } from '../data/plan.js';
 import { HOUSEHOLD_ITEMS } from '../data/household.js';
+import { todayISO } from './dom.js';
 
 export const STORAGE_KEY = 'spesasmart.v15';
 export const LEGACY_KEYS = ['SpesaSmart_Federico_Emanuela_v14', 'SpesaSmart_Federico_Emanuela_v13'];
@@ -14,7 +15,8 @@ export const DEFAULT_SETTINGS = {
   profileE: 'Emanuela',
   market: 'Tosano – Vicenza',
   theme: 'light',
-  planStartDate: new Date().toISOString().slice(0, 10),
+  planStartDate: todayISO(),  // giorno 1 del piano: coincide con l'inizio della settimana di spesa
+  shopCadenceDays: 7,         // ogni quanti giorni si va a fare la spesa
   budget: 90,                 // euro / settimana, solo alimenti
   householdMonthlyBudget: 35, // euro / mese, casa & persona
   targetKcalF: 2250,
@@ -60,8 +62,12 @@ export function defaultState() {
     mealConsumption: {},                 // {'day:slot:person': {at, used}}
     substitutions: {},                   // {[week]: {origPid: newPid}}
     packOverrides: {},                   // {[week]: {rowKey: packs}}
+    rowOverrides: {},                    // {[week]: {rowKey: {packQty, price}}} formato/prezzo reali trovati al supermercato
     shoppingStatus: {},                  // {[week]: {rowKey: 'todo'|'bought'}}
+    shoppingTrips: {},                   // {[week]: {date, nextDate, confirmedAt}}
     manualPurchases: [],                 // [{id, pid, week, packs, status}]
+    freezer: {},                         // {pid: true|false} cosa tieni in congelatore
+    thawDone: {},                        // {'day:slot:pid': ISO} scongelamenti già avviati
     household: defaultHousehold(),
     ui: { view: 'dashboard', plannerDay: null, week: null, pantryTab: 'food' },
   };

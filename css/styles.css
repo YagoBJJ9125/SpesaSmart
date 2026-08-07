@@ -97,7 +97,7 @@ body{
   background-repeat:no-repeat;
   background-attachment:fixed;
   font-family:'system',Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
-  -webkit-font-smoothing:antialiased; min-height:100vh;
+  -webkit-font-smoothing:antialiased; min-height:100vh; min-height:100dvh;
 }
 button,input,select,textarea{font:inherit; color:inherit}
 button{cursor:pointer}
@@ -129,7 +129,9 @@ h1,h2,h3,h4{font-family:inherit; letter-spacing:-.01em}
 .tab:hover{background:var(--surface-2)}
 .tab.active{background:var(--accent-soft);color:var(--accent)}
 
-main{max-width:1200px;margin:auto;padding:16px 12px 90px}
+/* Il fondo pagina deve restare raggiungibile anche con la barra del browser mobile sovrapposta
+   e con la tacca inferiore: senza questo margine l'ultimo pulsante resta tagliato a metà. */
+main{max-width:1200px;margin:auto;padding:16px 12px calc(120px + env(safe-area-inset-bottom,0px))}
 .view{display:none; animation:fadein .25s ease}
 .view.active{display:block}
 @keyframes fadein{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
@@ -345,9 +347,82 @@ html[data-theme="dark"] .missing-list, @media (prefers-color-scheme:dark){.missi
 /* ---------- Misc ---------- */
 .empty-state{text-align:center;padding:30px 14px;color:var(--text-muted)}
 .empty-state .icon{font-size:2.2rem;margin-bottom:8px}
-footer.build-footer{max-width:1200px;margin:auto;padding:6px 14px 20px;font-size:.7rem;color:var(--text-faint);text-align:center}
+footer.build-footer{max-width:1200px;margin:auto;padding:6px 14px calc(28px + env(safe-area-inset-bottom,0px));font-size:.7rem;color:var(--text-faint);text-align:center}
+
+/* ---------- Inizio piano / scelta del giorno ---------- */
+.start-card{border-left:4px solid var(--accent)}
+.weekday-picker{display:flex;gap:5px;overflow-x:auto;padding-bottom:4px;margin-bottom:10px}
+.weekday-picker::-webkit-scrollbar{display:none}
+.weekday-picker .pill{padding:8px 9px;min-width:40px;flex:1 1 auto;text-align:center;font-size:.78rem}
+.start-row{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
+
+/* ---------- Riga spesa: prezzo e quantità reali ---------- */
+.shop-row .shop-main{min-width:0}
+.qty-chip{display:inline-flex;align-items:center;gap:4px;background:var(--surface-2);border:1px solid var(--border-soft);border-radius:99px;padding:2px 8px;font-size:.71rem;font-weight:700;color:var(--text-muted)}
+.shop-row.bought .qty-chip{background:rgba(255,255,255,.55)}
+.manual-badge.alt{background:var(--warn-soft);color:var(--warn)}
+.btn.icon.on{background:var(--accent-soft);color:var(--accent);border-color:transparent}
+
+.row-edit{grid-column:1/-1;margin-top:10px;padding:11px;border-radius:12px;background:var(--surface-2);border:1px dashed var(--border)}
+.row-edit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:9px}
+.row-edit-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:9px}
+.row-edit-actions{display:flex;gap:10px;flex-wrap:wrap}
+.input-suffix{display:flex;align-items:center;gap:0;border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden}
+.input-suffix input{border:0;border-radius:0;flex:1;min-width:0;background:transparent}
+.input-suffix input:focus{outline-offset:-2px}
+.input-suffix span{padding:0 9px;font-size:.75rem;font-weight:800;color:var(--text-muted);white-space:nowrap}
+
+/* ---------- Giro di spesa e copertura ---------- */
+.trip-card{border-left:4px solid var(--accent)}
+.trip-dates{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-top:12px}
+.end-cta{background:linear-gradient(135deg,var(--accent-soft),var(--surface))}
+
+.cov-figures{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:12px}
+.cov-figures div{display:flex;flex-direction:column}
+.cov-figures b{font-size:1.05rem}
+.cov-table{width:100%;border-collapse:collapse;font-size:.8rem}
+.cov-table th{text-align:left;font-size:.68rem;text-transform:uppercase;letter-spacing:.03em;color:var(--text-muted);padding:5px 6px;border-bottom:1px solid var(--border)}
+.cov-table td{padding:7px 6px;border-bottom:1px dashed var(--border-soft);vertical-align:middle}
+
+.cov-card{border-left:4px solid var(--accent)}
+.cov-card.warn{border-left-color:var(--warn)}
+.cov-card.gap{border-left-color:var(--danger)}
+.cov-lines{display:flex;flex-direction:column;gap:7px;margin-top:10px}
+.cov-line{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:8px 10px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border-soft);font-size:.82rem}
+.cov-line.gap{background:var(--danger-soft);border-color:transparent}
+.cov-line .cov-missing{font-weight:850;color:var(--danger);white-space:nowrap}
+.cov-line.listed .cov-missing{color:var(--warn)}
+
+/* ---------- Segretario: congelatore e ingredienti ---------- */
+.accent-card{border:1px solid var(--warn);box-shadow:var(--shadow-md)}
+.thaw-head{font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;color:var(--text-muted);margin:14px 0 7px}
+.thaw-head.danger{color:var(--danger)}
+.thaw-item{display:flex;gap:10px;align-items:flex-start;padding:10px 11px;border-radius:13px;background:var(--surface-2);border:1px solid var(--border-soft);margin-bottom:7px}
+.thaw-item.urgent{background:var(--warn-soft);border-color:transparent}
+.thaw-item.done{opacity:.55}
+.thaw-icon{font-size:1.25rem;line-height:1}
+.thaw-title{font-size:.87rem;line-height:1.35}
+.thaw-meta{font-size:.75rem;color:var(--text-muted);margin-top:3px}
+.thaw-meta.warnline{color:var(--danger);font-weight:700}
+.thaw-line{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;padding:7px 10px;border-bottom:1px dashed var(--border-soft);font-size:.8rem}
+.thaw-line:last-child{border-bottom:0}
+
+.ing-chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}
+.ing-chips .chip{font-size:.7rem;font-weight:700}
+.ing-chips .chip i{font-style:normal;color:var(--accent);font-weight:800;white-space:nowrap}
+.ing-chips .chip .nb{white-space:nowrap}
+.ing-list{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.ing-list li{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline;padding:6px 9px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border-soft)}
+.ing-list .ing-name{font-weight:800;font-size:.84rem;flex:1;min-width:120px}
+.ing-list .ing-qty{font-weight:850;font-size:.84rem}
+.ing-list .ing-hint{font-size:.76rem;color:var(--accent);font-weight:750;width:100%}
+
+.freezer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:9px}
+.freezer-item{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:12px;border:1px solid var(--border);background:var(--surface-2)}
+.freezer-item.on{background:var(--accent-soft);border-color:transparent}
 
 @media (max-width:480px){
   .shop-row{grid-template-columns:1fr}
   .shop-row .pctrl{justify-content:flex-start}
+  .row-edit{grid-column:auto}
 }

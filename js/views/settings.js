@@ -1,6 +1,7 @@
 // Vista Impostazioni: profili, budget, target nutrizionali, backup, reset.
 import { state, save, resetAll, exportState, importState } from '../core/store.js';
-import { esc, onAction, toast, confirmModal } from '../core/dom.js';
+import { esc, onAction, toast, confirmModal, fmtDateShort, weekdayName } from '../core/dom.js';
+import { freezerCandidates, setFrozen } from '../engine/freezer.js';
 
 function field(label, inputHtml) {
   return `<div class="field"><label>${esc(label)}</label>${inputHtml}</div>`;
@@ -18,6 +19,23 @@ export function renderSettings(container) {
         ${field('Nome — low-carb', `<input data-set="profileE" value="${esc(s.profileE)}">`)}
         ${field('Supermercato', `<input data-set="market" value="${esc(s.market)}">`)}
         ${field('Inizio del piano (giorno 1)', `<input type="date" data-set="planStartDate" value="${s.planStartDate}">`)}
+        ${field('Ogni quanti giorni fai la spesa', `<input type="number" min="1" max="28" step="1" data-set="shopCadenceDays" value="${s.shopCadenceDays}">`)}
+      </div>
+      <p class="faint" style="margin-top:8px">La settimana 1 parte da <b>${esc(weekdayName(s.planStartDate))} ${esc(fmtDateShort(s.planStartDate))}</b>. Puoi cambiare il giorno di partenza anche dal Piano ricettario, con un tocco sul giorno della settimana.</p>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <h3>🧊 Cosa tieni in congelatore</h3>
+      <p class="faint" style="margin:0 0 10px">Il Segretario usa questa lista per ricordarti di spostare in frigo per tempo quello che serve nei pasti dei giorni successivi. Spegni le voci che compri sempre fresche.</p>
+      <div class="freezer-grid">
+        ${freezerCandidates().map(f => `
+          <div class="freezer-item ${f.on ? 'on' : ''}">
+            <div style="flex:1;min-width:0">
+              <div style="font-weight:800;font-size:.85rem">${esc(f.p.name)}</div>
+              <div class="faint">${f.cookFromFrozen ? 'si cuoce da surgelato, nessuno scongelamento' : `scongelamento in frigo ~${f.thawHours} ore`}</div>
+            </div>
+            <button class="switch ${f.on ? 'on' : ''}" data-action="toggleFreezer" data-pid="${f.pid}" aria-label="Attiva o disattiva"></button>
+          </div>`).join('')}
       </div>
     </div>
 
@@ -65,6 +83,12 @@ export function renderSettings(container) {
   });
 
   onAction(container, {
+    toggleFreezer: (ds) => {
+      const cur = freezerCandidates().find(f => f.pid === ds.pid);
+      setFrozen(ds.pid, !cur?.on);
+      save();
+      renderSettings(container);
+    },
     exportBackup: () => {
       const blob = new Blob([exportState()], { type: 'application/json' });
       const url = URL.createObjectURL(blob);

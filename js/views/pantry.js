@@ -1,8 +1,9 @@
 // Vista Dispensa: alimenti e casa&persona, con proiezione settimanale e controllo incrociato sulle modifiche manuali.
 import { state, save, product, addStock, manualSetStock } from '../core/store.js';
-import { esc, fmtQty, fmtDate, onAction, toast, confirmModal } from '../core/dom.js';
-import { currentWeek, pantryProjection } from '../engine/planner.js';
+import { esc, fmtQty, fmtDate, fmtDateShort, fmtDayMonth, plur, todayISO, onAction, toast, confirmModal } from '../core/dom.js';
+import { currentWeek, pantryProjection, weekCoverageSummary, weekStartISO, weekEndISO, shoppingTrip } from '../engine/planner.js';
 import { householdProjection, hhManualSetStock, hhDef } from '../engine/household.js';
+import { pieceLabel } from '../data/portions.js';
 
 function stockTag(have, need) {
   if (need <= 0) return { cls: 'mid', label: 'non serve questa sett.' };
@@ -13,13 +14,58 @@ function stockTag(have, need) {
   return { cls: 'high', label: 'sufficiente' };
 }
 
+// Riepilogo in cima alla dispensa: con quello che ho adesso arrivo a fine settimana?
+function coverageCardHtml(week) {
+  const today = todayISO();
+  const from = today >= weekStartISO(week) && today <= weekEndISO(week) ? today : weekStartISO(week);
+  const sum = weekCoverageSummary(week, from);
+  const trip = shoppingTrip(week);
+  const ok = sum.fullyOk;
+  const blocking = sum.notCovered;
+
+  const line = (m) => `
+    <div class="cov-line ${m.inList ? 'listed' : 'gap'}">
+      <div>
+        <b>${esc(m.name)}</b>
+        <div class="faint">serve ${fmtQty(m.need, m.unit)} · hai ${fmtQty(m.have, m.unit)}${pieceLabel(m.pid, m.missing) ? ' · manca ' + esc(pieceLabel(m.pid, m.missing)) : ''}</div>
+      </div>
+      <div style="text-align:right">
+        <div class="cov-missing">−${fmtQty(m.missing, m.unit)}</div>
+        <span class="badge ${m.inList ? 'info' : 'danger'}">${m.inList ? 'in lista spesa' : m.partial ? 'in lista, ma poco' : 'non in lista'}</span>
+      </div>
+    </div>`;
+
+  return `
+  <div class="card cov-card ${ok ? 'ok' : blocking.length ? 'gap' : 'warn'}">
+    <div class="row between">
+      <h3 style="margin:0">${ok ? '✅ Copertura completa' : '⚠️ Manca qualcosa'} — settimana ${week}</h3>
+      <span class="badge ${ok ? 'ok' : blocking.length ? 'danger' : 'warn'}">${ok ? 'tutto ok' : plur(sum.missing.length, 'prodotto', 'prodotti')}</span>
+    </div>
+    <div class="faint" style="margin-top:4px">
+      Dal ${esc(fmtDateShort(from))} al ${esc(fmtDateShort(weekEndISO(week)))} · ${sum.meals} pasti da preparare${trip.confirmed ? ` · spesa fatta il ${esc(fmtDayMonth(trip.date))}` : ''}
+    </div>
+    ${ok ? `
+      <p style="font-size:.86rem;margin:10px 0 0">Hai in dispensa tutto quello che serve per i pasti rimasti di questa settimana. Non devi comprare altro per completare il piano.</p>`
+    : `
+      <div class="cov-lines">${sum.missing.slice(0, 8).map(line).join('')}</div>
+      ${sum.missing.length > 8 ? `<div class="faint" style="margin-top:6px">…e altri ${sum.missing.length - 8} prodotti.</div>` : ''}
+      <p style="font-size:.84rem;margin:10px 0 0">
+        ${blocking.length
+          ? `<b>${plur(blocking.length, 'prodotto non è coperto', 'prodotti non sono coperti')} nemmeno dalla lista della spesa</b>: ${blocking.length === 1 ? 'senza comprarlo' : 'senza comprarli'} non completi i pasti previsti.`
+          : 'Tutti i buchi sono già nella lista della spesa di questa settimana: completa gli acquisti e la copertura torna piena.'}
+      </p>
+      <button class="btn secondary small" style="margin-top:10px" data-goto="shopping">🛒 Vai alla spesa</button>`}
+  </div>`;
+}
+
 function foodRowHtml(row) {
   const p = row.p;
   const tag = stockTag(row.have, row.need);
+  const hint = pieceLabel(p.id, row.have);
   return `
   <div class="pantry-item">
     <div>
-      <div class="pname">${esc(p.name)}</div>
+      <div class="pname">${esc(p.name)} ${hint ? `<span class="faint">(${esc(hint)})</span>` : ''}</div>
       <div class="pmeta">Fabbisogno settimana: ${fmtQty(row.need, p.unit)} · Fine sett. senza spesa: <b style="color:${row.endNoBuy < 0 ? 'var(--danger)' : 'var(--text)'}">${fmtQty(row.endNoBuy, p.unit)}</b> · con spesa pianificata: ${fmtQty(row.endWithBuy, p.unit)}</div>
       <div class="stockbar">
         <span class="stock-tag ${tag.cls}">${tag.label}</span>
@@ -71,9 +117,14 @@ export function renderPantry(container) {
 
     ${tab === 'food' ? `
       <div class="pill-select" style="margin-bottom:10px">
-        ${[1, 2, 3, 4].map(w => `<button class="pill ${w === week ? 'active' : ''}" data-action="setWeek" data-week="${w}">Settimana ${w}</button>`).join('')}
+        ${[1, 2, 3, 4].map(w => `
+          <button class="pill ${w === week ? 'active' : ''}" data-action="setWeek" data-week="${w}">
+            Settimana ${w}
+            <span class="sub">${esc(fmtDayMonth(weekStartISO(w)))} – ${esc(fmtDayMonth(weekEndISO(w)))}</span>
+          </button>`).join('')}
       </div>
-      <input class="pantry-search" placeholder="Cerca prodotto…" value="${esc(state.ui.pantrySearch || '')}" data-change="search">
+      ${coverageCardHtml(week)}
+      <input class="pantry-search" style="margin-top:12px" placeholder="Cerca prodotto…" value="${esc(state.ui.pantrySearch || '')}" data-change="search">
       <div id="pantryList"></div>
     ` : `
       <input class="pantry-search" placeholder="Cerca articolo…" value="${esc(state.ui.pantrySearch || '')}" data-change="search">
@@ -92,6 +143,8 @@ export function renderPantry(container) {
     const rows = householdProjection(week).filter(r => !q || r.def.name.toLowerCase().includes(q));
     list.innerHTML = rows.map(hhRowHtml).join('') || '<div class="empty-state">Nessun articolo attivo. Attivali dalla sezione Casa &amp; persona.</div>';
   }
+
+  container.querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => window.SpesaSmart.goTo(b.dataset.goto)));
 
   wire(container);
 }

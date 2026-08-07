@@ -4,7 +4,7 @@ import { recipeNutrition, slotScale, mealKey, isConsumed } from './calc.js';
 import { MEAL_SLOTS } from '../data/plan.js';
 import { SUB_GROUPS } from '../data/products.js';
 import { HOUSEHOLD_ITEMS } from '../data/household.js';
-import { todayISO, addDays, daysBetween } from '../core/dom.js';
+import { todayISO, addDays, daysBetween, weekdayName, weekdayIndex } from '../core/dom.js';
 
 export { MEAL_SLOTS };
 
@@ -17,6 +17,31 @@ export function todayDayIndex() {
 export function currentWeek() { return Math.floor(todayDayIndex() / 7) + 1; }
 export function weekOfDay(dayIdx) { return Math.floor(dayIdx / 7) + 1; }
 export function isoForDay(dayIdx) { return addDays(state.settings.planStartDate, dayIdx); }
+
+// Indice di giorno del piano corrispondente a una data (può uscire da 0..27).
+export function dayIndexForISO(iso) { return daysBetween(state.settings.planStartDate, iso); }
+
+// Nome del giorno calcolato dalla data reale: il piano parte quando decidi tu,
+// quindi il giorno 1 non è per forza un lunedì e il nome fisso del piano mentirebbe.
+export function dayName(dayIdx) { return weekdayName(isoForDay(dayIdx)); }
+
+export function weekStartISO(week) { return isoForDay((week - 1) * 7); }
+export function weekEndISO(week) { return isoForDay(week * 7 - 1); }
+
+// Sposta l'inizio del piano al giorno della settimana scelto (0=domenica … 6=sabato),
+// prendendo l'occorrenza più recente non successiva a oggi: così oggi cade sempre in settimana 1.
+export function startDateForWeekday(wd) {
+  const today = todayISO();
+  const back = (weekdayIndex(today) - wd + 7) % 7;
+  return addDays(today, -back);
+}
+
+// Cambia l'inizio del piano mantenendo il resto dello stato.
+export function setPlanStart(iso) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  state.settings.planStartDate = iso;
+  return true;
+}
 
 // --- pasti ------------------------------------------------------------------
 export function mealRecipe(dayIdx, slot, person) {
@@ -100,6 +125,63 @@ export function weekCoverage(week) {
   return { coverage, endStockNoBuy: stock };
 }
 
+// --- formato e prezzo reali della riga --------------------------------------
+// Al supermercato la confezione trovata non coincide quasi mai con quella di listino
+// (500 g invece di 1 kg, offerta a 1,19 invece di 1,49): l'override vale per la singola
+// settimana e per la singola riga, il catalogo resta intatto.
+export function rowUnit(week, key, p) {
+  const ov = (state.rowOverrides?.[week] || {})[key] || {};
+  const packQty = ov.packQty > 0 ? ov.packQty : p.packQty;
+  const price = typeof ov.price === 'number' && ov.price >= 0 ? ov.price : p.price;
+  return { packQty, price, custom: ov.packQty > 0 || typeof ov.price === 'number' };
+}
+
+// Aggiorna formato/prezzo di una riga. Se la riga è già segnata come acquistata,
+// storna dalla dispensa la vecchia quantità e rimette quella nuova.
+export function setRowUnit(week, key, patch) {
+  const row = shoppingRows(week).find(r => r.key === key);
+  if (!row) return;
+  const wasBought = (state.shoppingStatus[week] || {})[key] === 'bought';
+  if (wasBought) addStock(row.pid, -row.packs * row.packQty);
+
+  if (!state.rowOverrides) state.rowOverrides = {};
+  if (!state.rowOverrides[week]) state.rowOverrides[week] = {};
+  const cur = { ...(state.rowOverrides[week][key] || {}) };
+  if (patch.packQty !== undefined) {
+    const v = Math.round(+patch.packQty || 0);
+    if (v > 0 && v !== row.p.packQty) cur.packQty = v; else delete cur.packQty;
+  }
+  if (patch.price !== undefined) {
+    const v = Math.round((+patch.price || 0) * 100) / 100;
+    if (v >= 0 && v !== row.p.price) cur.price = v; else delete cur.price;
+  }
+  if (Object.keys(cur).length) state.rowOverrides[week][key] = cur;
+  else delete state.rowOverrides[week][key];
+
+  if (wasBought) {
+    const u = rowUnit(week, key, row.p);
+    addStock(row.pid, row.packs * u.packQty);
+    const log = state.purchaseLog.filter(l => l.pid === row.pid && l.week === week).pop();
+    if (log) { log.qty = row.packs * u.packQty; log.cost = +(row.packs * u.price).toFixed(2); }
+  }
+}
+
+export function resetRowUnit(week, key) {
+  setRowUnit(week, key, { packQty: 0, price: -1 });
+}
+
+// Promuove formato/prezzo della riga a valore di catalogo: utile quando il cambiamento è stabile
+// (il pane è passato stabilmente a 1,60 €) e non un'offerta della settimana.
+export function saveRowUnitAsDefault(week, key) {
+  const row = shoppingRows(week).find(r => r.key === key);
+  if (!row) return;
+  const p = state.products.find(x => x.id === row.pid);
+  if (!p) return;
+  p.packQty = row.packQty;
+  p.price = row.price;
+  if (state.rowOverrides?.[week]) delete state.rowOverrides[week][key];
+}
+
 // --- lista spesa alimenti ---------------------------------------------------
 // Righe: una per prodotto effettivo con fabbisogno residuo > 0, più acquisti manuali.
 export function shoppingRows(week) {
@@ -118,16 +200,18 @@ export function shoppingRows(week) {
   for (const [pid, info] of Object.entries(eff)) {
     const p = product(pid);
     if (!p) continue;
+    const key = 'p:' + pid;
+    const u = rowUnit(week, key, p);
     const have = state.pantry[pid] || 0;
     const missing = Math.max(0, info.need - have);
-    let packs = missing > 0 ? Math.ceil(missing / p.packQty) : 0;
-    const key = 'p:' + pid;
+    let packs = missing > 0 ? Math.ceil(missing / u.packQty) : 0;
     if (packsW[key] !== undefined) packs = packsW[key];
     if (info.need > 0 || packs > 0) {
       rows.push({
         key, pid, p,
+        packQty: u.packQty, price: u.price, customUnit: u.custom,
         need: Math.round(info.need), have: Math.round(have), missing: Math.round(missing),
-        packs, cost: +(packs * p.price).toFixed(2),
+        packs, qty: Math.round(packs * u.packQty), cost: +(packs * u.price).toFixed(2),
         status: statusW[key] || (missing <= 0 ? 'pantry' : 'todo'),
         substitutedFrom: [...info.from],
         subGroup: p.sub ? SUB_GROUPS[p.sub] : null,
@@ -140,9 +224,11 @@ export function shoppingRows(week) {
     const p = product(m.pid);
     if (!p) continue;
     const key = 'm:' + m.id;
+    const u = rowUnit(week, key, p);
     rows.push({
       key, pid: m.pid, p, need: 0, have: state.pantry[m.pid] || 0, missing: 0,
-      packs: m.packs, cost: +(m.packs * p.price).toFixed(2),
+      packQty: u.packQty, price: u.price, customUnit: u.custom,
+      packs: m.packs, qty: Math.round(m.packs * u.packQty), cost: +(m.packs * u.price).toFixed(2),
       status: statusW[key] || m.status || 'todo',
       substitutedFrom: [], subGroup: p.sub ? SUB_GROUPS[p.sub] : null, kind: 'manual',
     });
@@ -224,10 +310,10 @@ export function setRowStatus(week, key, status) {
   state.shoppingStatus[week][key] = status;
   if (!row || row.kind === 'household') return;
 
-  const qty = row.packs * row.p.packQty;
+  const qty = row.packs * row.packQty;
   if (status === 'bought' && prev !== 'bought') {
     addStock(row.pid, qty);
-    state.purchaseLog.push({ pid: row.pid, qty, at: todayISO(), week });
+    state.purchaseLog.push({ pid: row.pid, qty, cost: row.cost, at: todayISO(), week });
     // Congela le confezioni acquistate: senza questo la riga, vedendo la dispensa ora piena,
     // ricalcolerebbe 0 confezioni e il suo costo sparirebbe dal totale della settimana.
     if (row.kind !== 'manual') {
@@ -247,7 +333,8 @@ export function setRowPacks(week, key, packs) {
   const wasBought = (state.shoppingStatus[week] || {})[key] === 'bought';
   const row = shoppingRows(week).find(r => r.key === key);
   if (!row) return;
-  if (wasBought) addStock(row.pid, -row.packs * row.p.packQty); // storna vecchia quantità
+  packs = Math.max(0, Math.round((+packs || 0) * 100) / 100); // mezze confezioni ammesse
+  if (wasBought) addStock(row.pid, -row.packs * row.packQty); // storna vecchia quantità
   if (key.startsWith('m:')) {
     const m = state.manualPurchases.find(x => 'm:' + x.id === key);
     if (m) m.packs = packs;
@@ -255,7 +342,15 @@ export function setRowPacks(week, key, packs) {
     if (!state.packOverrides[week]) state.packOverrides[week] = {};
     state.packOverrides[week][key] = packs;
   }
-  if (wasBought) addStock(row.pid, packs * row.p.packQty);
+  if (wasBought) addStock(row.pid, packs * row.packQty);
+}
+
+// Imposta direttamente la quantità totale comprata (es. 500 g) invece del numero di confezioni.
+export function setRowQty(week, key, qty) {
+  const row = shoppingRows(week).find(r => r.key === key);
+  if (!row) return;
+  const packQty = row.packQty || 1;
+  setRowPacks(week, key, Math.max(0, (+qty || 0)) / packQty);
 }
 
 export function addManualPurchase(week, pid, packs) {
@@ -273,9 +368,10 @@ export function removeManualPurchase(id) {
   const wasBought = (state.shoppingStatus[m.week] || {})[key] === 'bought';
   if (wasBought) {
     const p = product(m.pid);
-    if (p) addStock(m.pid, -m.packs * p.packQty);
+    if (p) addStock(m.pid, -m.packs * rowUnit(m.week, key, p).packQty);
   }
   if (state.shoppingStatus[m.week]) delete state.shoppingStatus[m.week][key];
+  if (state.rowOverrides?.[m.week]) delete state.rowOverrides[m.week][key];
   state.manualPurchases.splice(idx, 1);
 }
 
@@ -337,7 +433,7 @@ export function pantryProjection(week) {
   const rows = shoppingRows(week);
   const plannedBuy = {};
   for (const r of rows) {
-    if (r.status !== 'pantry') plannedBuy[r.pid] = (plannedBuy[r.pid] || 0) + r.packs * r.p.packQty;
+    if (r.status !== 'pantry') plannedBuy[r.pid] = (plannedBuy[r.pid] || 0) + r.packs * r.packQty;
   }
   const out = {};
   for (const p of state.products) {
@@ -363,6 +459,123 @@ export function stockAlerts(week) {
     .map(x => ({ pid: x.pid, name: x.p.name, missing: -x.endNoBuy, unit: x.p.unit, coveredByPlan: x.endWithBuy >= 0 }));
 }
 
+// --- copertura per intervallo di date ---------------------------------------
+// Fabbisogno dei pasti non ancora consumati compresi fra due date (fine esclusa),
+// confrontato con quello che c'è ora in dispensa. È il cuore della verifica
+// "quello che ho comprato mi basta fino alla prossima spesa?".
+export function coverageReport(fromISO, toISO) {
+  const a = Math.max(0, Math.min(27, dayIndexForISO(fromISO)));
+  const b = Math.max(a + 1, Math.min(28, dayIndexForISO(toISO)));
+  const needs = {};
+  let meals = 0;
+  for (let d = a; d < b; d++) {
+    const w = weekOfDay(d);
+    for (const slot of MEAL_SLOTS) {
+      for (const person of ['f', 'e']) {
+        if (isConsumed(d, slot, person)) continue;
+        const ing = mealIngredients(d, slot, person);
+        if (!Object.keys(ing).length) continue;
+        meals++;
+        for (const [pid0, q] of Object.entries(ing)) {
+          const pid = effectivePid(pid0, w);
+          needs[pid] = (needs[pid] || 0) + q;
+        }
+      }
+    }
+  }
+  const rows = [];
+  for (const [pid, need] of Object.entries(needs)) {
+    const p = product(pid);
+    if (!p) continue;
+    const have = state.pantry[pid] || 0;
+    rows.push({
+      pid, p, name: p.name, unit: p.unit,
+      need: Math.round(need), have: Math.round(have),
+      missing: Math.max(0, Math.round(need - have)),
+    });
+  }
+  rows.sort((x, y) => y.missing - x.missing || x.name.localeCompare(y.name));
+  const missing = rows.filter(r => r.missing > 0);
+  return { fromISO, toISO, days: b - a, meals, rows, missing, ok: missing.length === 0 };
+}
+
+// Riepilogo copertura di una settimana, incrociato con la lista della spesa:
+// per ogni prodotto mancante dice se gli acquisti ancora da fare bastano a colmare il buco.
+export function weekCoverageSummary(week, fromISO) {
+  const from = fromISO || weekStartISO(week);
+  const rep = coverageReport(from, addDays(weekStartISO(week), 7));
+  const rows = shoppingRows(week);
+  const toBuy = {};
+  for (const r of rows) {
+    if (r.status === 'todo') toBuy[r.pid] = (toBuy[r.pid] || 0) + r.packs * r.packQty;
+  }
+  const missing = rep.missing.map(m => {
+    const planned = toBuy[m.pid] || 0;
+    return { ...m, planned: Math.round(planned), inList: planned >= m.missing, partial: planned > 0 && planned < m.missing };
+  });
+  return {
+    ...rep,
+    missing,
+    coveredByList: missing.filter(m => m.inList),
+    notCovered: missing.filter(m => !m.inList),
+    fullyOk: missing.length === 0,
+  };
+}
+
+// --- giro di spesa ----------------------------------------------------------
+// Data in cui hai fatto (o farai) la spesa di una settimana e data della spesa successiva:
+// servono a misurare se la spesa copre davvero il periodo fino al prossimo giro.
+export function shoppingTrip(week) {
+  const t = state.shoppingTrips?.[week];
+  const cadence = state.settings.shopCadenceDays || 7;
+  const date = t?.date || weekStartISO(week);
+  return {
+    week,
+    date,
+    nextDate: t?.nextDate || addDays(date, cadence),
+    confirmedAt: t?.confirmedAt || null,
+    confirmed: !!t?.confirmedAt,
+  };
+}
+
+export function setShoppingTrip(week, patch) {
+  if (!state.shoppingTrips) state.shoppingTrips = {};
+  const cur = shoppingTrip(week);
+  const next = { date: cur.date, nextDate: cur.nextDate, confirmedAt: cur.confirmedAt, ...patch };
+  if (next.nextDate <= next.date) next.nextDate = addDays(next.date, state.settings.shopCadenceDays || 7);
+  state.shoppingTrips[week] = next;
+  return shoppingTrip(week);
+}
+
+// Verifica di fine spesa: dal giorno della spesa fino al giorno prima del prossimo giro.
+export function tripCoverage(week) {
+  const trip = shoppingTrip(week);
+  const rep = coverageReport(trip.date, trip.nextDate);
+  const rows = shoppingRows(week);
+  const pending = rows.filter(r => r.status === 'todo' && r.packs > 0);
+  const toBuy = {};
+  for (const r of pending) toBuy[r.pid] = (toBuy[r.pid] || 0) + r.packs * r.packQty;
+  const missing = rep.missing.map(m => {
+    const planned = toBuy[m.pid] || 0;
+    return { ...m, planned: Math.round(planned), inList: planned >= m.missing };
+  });
+  const spent = rows.reduce((s, r) => s + (r.status === 'bought' ? r.cost : 0), 0);
+  return {
+    trip, ...rep, missing,
+    pending,
+    spent: Math.round(spent * 100) / 100,
+    notCovered: missing.filter(m => !m.inList),
+  };
+}
+
+export function confirmShoppingTrip(week) {
+  return setShoppingTrip(week, { confirmedAt: new Date().toISOString() });
+}
+
+export function unconfirmShoppingTrip(week) {
+  return setShoppingTrip(week, { confirmedAt: null });
+}
+
 // Totali spesa settimana.
 // `carryOver` = quota della spesa che resta in dispensa per le settimane successive
 // (confezioni intere di scorta: olio, spezie, farina...). `consumedValue` = costo reale
@@ -378,11 +591,11 @@ export function weekTotals(week) {
   let carryOver = 0;
   for (const r of rows) {
     if (r.status === 'pantry' || r.packs <= 0) continue;
-    const boughtQty = r.packs * r.p.packQty;
+    const boughtQty = r.packs * r.packQty;
     const leftover = Math.max(0, r.have + boughtQty - r.need);
     // solo la parte di avanzo che hai effettivamente pagato questa settimana
     const paidLeftover = Math.min(boughtQty, leftover);
-    carryOver += (paidLeftover / r.p.packQty) * r.p.price;
+    carryOver += (paidLeftover / r.packQty) * r.price;
   }
 
   return {
