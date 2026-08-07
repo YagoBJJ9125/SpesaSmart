@@ -75,10 +75,14 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
     <div class="rname" data-action="openRecipe" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" style="cursor:pointer">${esc(r.nameOverride || r.name)}</div>
     <div class="rmeta"><span>🔥 ${kcal} kcal</span><span>⏱ ${r.time} min</span><span>💶 ${eur(nut.cost)}</span></div>
 
-    <div class="coverage-row ${cov?.status === 'ok' ? 'ok' : 'missing'}">
-      ${cov?.status === 'ok' ? '✓ Hai già tutto in dispensa' : `⚠ Mancano ${cov?.missing.length} ingredienti`}
+    <!-- Un pasto consumato non ha copertura calcolata: senza questo ramo mostrava "Mancano undefined ingredienti". -->
+    <div class="coverage-row ${done || cov?.status === 'ok' ? 'ok' : 'missing'}">
+      ${done ? '✓ Pasto già consumato: ingredienti scalati dalla dispensa'
+        : cov?.status === 'ok' ? '✓ Hai già tutto in dispensa'
+        : (cov?.missing?.length || 0) === 1 ? '⚠ Manca 1 ingrediente'
+        : `⚠ Mancano ${cov?.missing?.length || 0} ingredienti`}
     </div>
-    ${cov?.status !== 'ok' && cov?.missing.length ? `<div class="missing-list">${cov.missing.map(m => {
+    ${!done && cov?.status !== 'ok' && cov?.missing?.length ? `<div class="missing-list">${cov.missing.map(m => {
       const unit = state.products.find(x => x.id === m.pid)?.unit || '';
       return esc(m.name) + ' (manca ' + fmtQty(m.need - m.have, unit) + ')';
     }).join(' · ')}</div>` : ''}
