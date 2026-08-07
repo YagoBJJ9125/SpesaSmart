@@ -1,22 +1,16 @@
 // Vista Dashboard: colpo d'occhio su budget, kcal, dispensa e casa.
 import { state } from '../core/store.js';
 import { $, esc, eur, onAction, fmtDate } from '../core/dom.js';
-import { currentWeek, todayDayIndex, weekTotals, stockAlerts, mealRecipe, mealKcal, isoForDay, dayName, weekStartISO, weekEndISO, skipSummary } from '../engine/planner.js';
+import { currentWeek, todayDayIndex, weekTotals, stockAlerts, mealRecipe, mealKcal, isoForDay, dayName, weekStartISO, weekEndISO, skipSummary, dayEnergy } from '../engine/planner.js';
 import { weekDietSummary } from '../engine/reasons.js';
 import { householdDue, householdMonthlyEstimate, householdForecast, householdWeekSummary } from '../engine/household.js';
 import { isConsumed, isSkipped } from '../engine/calc.js';
 import { MEAL_SLOTS, SLOT_LABELS } from '../data/plan.js';
 
-// Un pasto saltato non entra nel fabbisogno della giornata: altrimenti il totale
-// mostrerebbe calorie che non mangerai.
+// Bilancio reale della giornata: assunte finora (pasti consumati al netto degli avanzi
+// + quello mangiato fuori) e proiezione a fine giornata se completi i pasti in programma.
 function kcalToday(person) {
-  const d = todayDayIndex();
-  let sum = 0, skipped = 0;
-  for (const slot of MEAL_SLOTS) {
-    if (isSkipped(d, slot, person)) { skipped++; continue; }
-    sum += mealKcal(d, slot, person);
-  }
-  return { kcal: sum, skipped };
+  return dayEnergy(todayDayIndex(), person);
 }
 
 function pct(a, b) { return b > 0 ? Math.min(100, Math.round((a / b) * 100)) : 0; }
@@ -68,19 +62,19 @@ export function renderDashboard(container) {
 
     <div class="grid cols-2" style="margin-top:12px">
       <div class="card">
-        <h3>Fabbisogno calorico di oggi</h3>
+        <h3>Bilancio calorico di oggi</h3>
         <div class="profile-strip">
           <div class="profile-card f">
             <div class="name">${esc(state.settings.profileF)}${day?.gymF ? ' 💪' : ''}</div>
-            <div class="kcal">${kf.kcal} <span class="muted" style="font-size:.7rem">/ ${state.settings.targetKcalF} kcal</span></div>
-            ${kf.skipped ? `<div class="faint">🚫 ${kf.skipped} ${kf.skipped === 1 ? 'pasto saltato' : 'pasti saltati'} oggi</div>` : ''}
-            <div class="bar progress"><i style="width:${pct(kf.kcal, state.settings.targetKcalF)}%;background:var(--fed)"></i></div>
+            <div class="kcal">${kf.soFar} <span class="muted" style="font-size:.7rem">/ ${kf.target} kcal assunte</span></div>
+            <div class="faint">a fine giornata ${kf.projected} kcal (${kf.delta >= 0 ? '+' : '−'}${Math.abs(kf.delta)})</div>
+            <div class="bar progress"><i style="width:${pct(kf.soFar, kf.target)}%;background:var(--fed)"></i></div>
           </div>
           <div class="profile-card e">
             <div class="name">${esc(state.settings.profileE)}</div>
-            <div class="kcal">${ke.kcal} <span class="muted" style="font-size:.7rem">/ ${state.settings.targetKcalE} kcal</span></div>
-            ${ke.skipped ? `<div class="faint">🚫 ${ke.skipped} ${ke.skipped === 1 ? 'pasto saltato' : 'pasti saltati'} oggi</div>` : ''}
-            <div class="bar progress"><i style="width:${pct(ke.kcal, state.settings.targetKcalE)}%;background:var(--ema)"></i></div>
+            <div class="kcal">${ke.soFar} <span class="muted" style="font-size:.7rem">/ ${ke.target} kcal assunte</span></div>
+            <div class="faint">a fine giornata ${ke.projected} kcal (${ke.delta >= 0 ? '+' : '−'}${Math.abs(ke.delta)})</div>
+            <div class="bar progress"><i style="width:${pct(ke.soFar, ke.target)}%;background:var(--ema)"></i></div>
           </div>
         </div>
       </div>

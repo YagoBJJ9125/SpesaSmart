@@ -1,5 +1,5 @@
 {
-  "version": "15.5.0",
+  "version": "15.6.0",
   "name": "SpesaSmart modulare",
-  "notes": "Avanzi per singolo ingrediente: segni cosa non hai mangiato, resta in dispensa e viene ridistribuito sui pasti successivi che lo prevedono, con scadenza consigliata e promemoria nel Segretario."
+  "notes": "Bilancio calorico giornaliero che si aggiorna a ogni pasto confermato, pasti mangiati fuori con calorie stimate quando salti un pasto, cambio ricetta chiarito e personalizzazione di ingredienti e quantità del singolo pasto."
 }

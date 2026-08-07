@@ -1,6 +1,6 @@
 // SpesaSmart service worker: network-first con fallback offline.
 // Gli aggiornamenti passano da version.json (controllato dall'app): la cache non trattiene mai i file vecchi quando c'è rete.
-const CACHE = 'spesasmart-v15-5';
+const CACHE = 'spesasmart-v15-6';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

@@ -7,8 +7,10 @@ import {
   weekCoverage, swapMeals, setMealRecipe, consumeMeal, undoMeal, MEAL_SLOTS,
   dayName, weekStartISO, weekEndISO, startDateForWeekday, setPlanStart,
   skipMeal, unskipMeal, skipSummary, SKIP_REASONS, weekTotals, leftoverPlan,
+  setMealOutside, changeMealRecipe, saveCustomRecipe,
 } from '../engine/planner.js';
 import { shelfLifeDays } from '../data/leftovers.js';
+import { energyCardHtml, openOutsideModal, outsideFieldsHtml, wireOutsideFields, readOutside } from './energy.js';
 import { isConsumed, isSkipped, mealKey, recipeNutrition } from '../engine/calc.js';
 import { mealReasons } from '../engine/reasons.js';
 import { SLOT_LABELS } from '../data/plan.js';
@@ -71,6 +73,7 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
   const showReasons = openReasons.has(rKey);
   const recipeOpts = recipeOptionsFor(slot, person);
   const swapGroups = swapCandidates(dayIdx, slot, person);
+  const curRecipeId = state.plan[dayIdx].meals[slot][person].recipe;
   const extraKcal = person === 'f' ? state.settings.extraKcalF : state.settings.extraKcalE;
   const extraSlot = person === 'f' ? state.settings.extraSlotF : state.settings.extraSlotE;
   const hasExtra = extraKcal > 0 && slot === extraSlot;
@@ -115,11 +118,19 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
       return esc(p?.name || pid) + ' ' + fmtQty(q, p?.unit || '');
     }).join(' · ')} — resta in dispensa.</div>` : ''}
 
+    ${skipped && skipInfo?.outside ? `<div class="left-note">🥡 Fuori: ${esc(skipInfo.outside.desc || 'pasto fuori casa')} — <b>${skipInfo.outside.kcal} kcal</b> <button class="sub-link" data-action="editOutside" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">modifica</button></div>` : ''}
+    ${skipped && !skipInfo?.outside ? `<div class="left-note">🥡 <button class="sub-link" data-action="editOutside" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">Cosa hai mangiato al posto di questo pasto?</button></div>` : ''}
+
     <div class="meal-swap">
+      <label class="swap-label">Ricetta di questo pasto</label>
+      <!-- Nessuna voce segnaposto: la prima riga del menu era un'opzione inerte e sembrava
+           un pulsante che non funzionava. Qui ogni scelta è un cambio reale. -->
       <select data-change="changeRecipe" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">
-        <option value="">Cambia ricetta di questo pasto…</option>
-        ${recipeOpts.map(([id, rr]) => `<option value="${id}" ${id === (state.plan[dayIdx].meals[slot][person].recipe) ? 'selected' : ''}>${esc(rr.name)}</option>`).join('')}
+        ${recipeOpts.some(([id]) => id === curRecipeId) ? '' : `<option value="${esc(curRecipeId)}" selected>${esc(r.nameOverride || r.name)} (attuale)</option>`}
+        ${recipeOpts.map(([id, rr]) => `<option value="${id}" ${id === curRecipeId ? 'selected' : ''}>${esc(rr.name)}${id === curRecipeId ? ' (attuale)' : ''}</option>`).join('')}
       </select>
+      <button class="sub-link" data-action="editRecipe" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">✎ Personalizza ingredienti e quantità</button>
+      <label class="swap-label">Sposta un pasto da un altro giorno</label>
       <select data-change="swapMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">
         <option value="">Anticipa un pasto da un altro giorno…</option>
         ${swapGroups.map(g => `
@@ -306,6 +317,8 @@ export function renderPlanner(container) {
       <span class="faint">giorno ${dayIdx + 1} di 28</span>
     </div>
 
+    ${energyCardHtml(dayIdx, { title: `${dayName(dayIdx).toLowerCase()} ${fmtDayMonth(isoForDay(dayIdx))}` })}
+
     <div id="dayMeals">
       ${MEAL_SLOTS.map(slot => `
         <div class="meal-slot">
@@ -361,9 +374,24 @@ function wire(container) {
     undoMeal: (ds) => { undoMeal(+ds.day, ds.slot, ds.person); save(); toast('Consumo annullato.'); renderPlanner(container); },
     openRecipe: (ds) => openRecipeModal(+ds.day, ds.slot, ds.person),
     changeRecipe: (ds, el) => {
-      if (!el.value) return;
-      setMealRecipe(+ds.day, ds.slot, ds.person, el.value);
-      save(); toast('Pasto aggiornato.', 'ok'); renderPlanner(container);
+      const day = +ds.day, slot = ds.slot, person = ds.person;
+      if (!el.value || el.value === state.plan[day].meals[slot][person].recipe) return;
+      const wasConsumed = isConsumed(day, slot, person);
+      changeMealRecipe(day, slot, person, el.value);
+      save();
+      toast(wasConsumed
+        ? 'Ricetta cambiata: la dispensa è stata riallineata al nuovo piatto.'
+        : 'Ricetta cambiata: fabbisogno, spesa e dispensa si aggiornano di conseguenza.', 'ok');
+      renderPlanner(container);
+    },
+    editRecipe: (ds) => openRecipeEditor(+ds.day, ds.slot, ds.person, container),
+    editOutside: async (ds) => {
+      const res = await openOutsideModal(+ds.day, ds.slot, ds.person);
+      if (res === undefined) return;
+      setMealOutside(+ds.day, ds.slot, ds.person, res);
+      save();
+      toast(res.kcal > 0 ? `Registrate ${res.kcal} kcal mangiate fuori.` : 'Pasto fuori casa rimosso dal bilancio.', 'ok');
+      renderPlanner(container);
     },
     swapMeal: async (ds, el) => {
       if (!el.value) return;
@@ -426,12 +454,18 @@ function wire(container) {
         ? MEAL_SLOTS.flatMap(s => [[s, 'f'], [s, 'e']])
         : res.scope === 'both' ? [[slot, 'f'], [slot, 'e']] : [[slot, person]];
       let n = 0;
-      for (const [s, p] of targets) if (skipMeal(day, s, p, res.reason)) n++;
+      // Le kcal mangiate fuori valgono per il pasto che stai saltando, non per l'intera
+      // giornata: se salti tutto il giorno le assegno solo al pasto da cui sei partito.
+      for (const [s, p] of targets) {
+        const out = (s === slot && p === person) ? res.outside : null;
+        if (skipMeal(day, s, p, res.reason, out)) n++;
+      }
       save();
       const delta = Math.round((before - weekTotals(week).food) * 100) / 100;
+      const outTxt = res.outside?.kcal > 0 ? ` Registrate ${res.outside.kcal} kcal mangiate fuori.` : '';
       toast(n === 1
-        ? `Pasto saltato.${delta > 0 ? ` Lista della spesa: −${eur(delta)}` : ' Gli ingredienti restano in dispensa.'}`
-        : `${n} pasti saltati.${delta > 0 ? ` Lista della spesa: −${eur(delta)}` : ' Gli ingredienti restano in dispensa.'}`, 'ok');
+        ? `Pasto saltato.${delta > 0 ? ` Lista della spesa: −${eur(delta)}.` : ' Gli ingredienti restano in dispensa.'}${outTxt}`
+        : `${n} pasti saltati.${delta > 0 ? ` Lista della spesa: −${eur(delta)}.` : ' Gli ingredienti restano in dispensa.'}${outTxt}`, 'ok');
       renderPlanner(container);
     },
     unskipMeal: (ds) => {
@@ -547,6 +581,110 @@ function showLeftoverReport(left, dayIdx, slot, person) {
   m.addEventListener('click', (ev) => { if (ev.target.closest('[data-x]')) closeModal(); });
 }
 
+// --- personalizzazione della ricetta di un pasto -----------------------------
+// Le quantità modificate qui sono quelle base della ricetta: se sul pasto sono attive
+// kcal extra, la porzione in tavola resta riscalata di conseguenza.
+function openRecipeEditor(dayIdx, slot, person, container) {
+  const base = mealRecipe(dayIdx, slot, person);
+  if (!base) return;
+  const draft = {
+    name: base.nameOverride || base.name,
+    time: base.time || 15,
+    ing: { ...base.ingredients },
+  };
+  const scale = mealKcal(dayIdx, slot, person) / (recipeNutrition(base, 1).kcal || 1);
+  const who = person === 'f' ? state.settings.profileF : state.settings.profileE;
+
+  const body = () => {
+    const nut = recipeNutrition({ ingredients: draft.ing }, 1);
+    const options = state.products
+      .filter(p => p.kind !== 'household' && !draft.ing[p.id])
+      .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+    return `
+      <h3>✎ Personalizza il pasto</h3>
+      <div class="modal-body">
+        <p style="margin-top:0" class="faint">${esc(SLOT_LABELS[slot])} di ${esc(dayName(dayIdx).toLowerCase())} ${esc(fmtDayMonth(isoForDay(dayIdx)))} · <b>${esc(who)}</b></p>
+        <div class="field">
+          <label>Nome del piatto</label>
+          <input id="recName" value="${esc(draft.name)}">
+        </div>
+        <div class="ed-list">
+          ${Object.entries(draft.ing).map(([pid, q]) => {
+            const p = state.products.find(x => x.id === pid);
+            const hint = pieceLabel(pid, q);
+            return `
+            <div class="ed-row">
+              <div style="flex:1 1 130px;min-width:0">
+                <div style="font-weight:800;font-size:.84rem">${esc(p?.name || pid)}</div>
+                <div class="faint">${hint ? esc(hint) : ''}${scale > 1.01 ? ` · in tavola ${fmtQty(Math.round(q * scale), p?.unit || '')}` : ''}</div>
+              </div>
+              <div class="input-suffix" style="max-width:120px">
+                <input type="number" min="0" step="10" value="${q}" data-ing="${pid}"><span>${esc(p?.unit || '')}</span>
+              </div>
+              <button class="btn icon ghost" data-del="${pid}" title="Togli">✕</button>
+            </div>`;
+          }).join('') || '<div class="faint">Nessun ingrediente: aggiungine almeno uno.</div>'}
+        </div>
+        <div class="add-product-form" style="margin-top:10px">
+          <div class="field"><label>Aggiungi ingrediente</label>
+            <select id="edAdd">${options.map(p => `<option value="${p.id}">${esc(p.category)} · ${esc(p.name)}</option>`).join('')}</select>
+          </div>
+          <div class="field" style="max-width:110px"><label>Quantità</label><input id="edQty" type="number" min="1" step="10" value="100"></div>
+          <button class="btn secondary" data-add="1">+</button>
+        </div>
+        <div class="ed-summary">
+          Porzione base: <b>${Math.round(nut.kcal)} kcal</b> · ${Math.round(nut.protein)} g proteine · ${eur(nut.cost)}
+          ${scale > 1.01 ? `<br><span class="faint">Con le kcal extra attive, in tavola diventa ${Math.round(nut.kcal * scale)} kcal.</span>` : ''}
+        </div>
+        <p class="faint">Salvando crei una ricetta personalizzata per questo pasto: fabbisogno, lista della spesa, dispensa e scongelamenti si aggiornano di conseguenza.</p>
+      </div>
+      <div class="modal-actions">
+        <button class="btn ghost" data-x="cancel">Annulla</button>
+        <button class="btn" data-x="save">Salva il pasto</button>
+      </div>`;
+  };
+
+  const m = openModal(body());
+  const rerender = () => {
+    const name = m.querySelector('#recName')?.value;
+    if (name !== undefined) draft.name = name;
+    m.querySelector('.modal').innerHTML = body();
+  };
+
+  m.addEventListener('change', (ev) => {
+    const ing = ev.target.closest('[data-ing]');
+    if (ing) {
+      const v = Math.max(0, Math.round(+ing.value || 0));
+      if (v <= 0) delete draft.ing[ing.dataset.ing]; else draft.ing[ing.dataset.ing] = v;
+      rerender();
+    }
+  });
+
+  m.addEventListener('click', (ev) => {
+    const del = ev.target.closest('[data-del]');
+    if (del) { delete draft.ing[del.dataset.del]; rerender(); return; }
+    if (ev.target.closest('[data-add]')) {
+      const pid = m.querySelector('#edAdd')?.value;
+      const qty = Math.max(1, Math.round(+m.querySelector('#edQty')?.value || 0));
+      if (pid) { draft.ing[pid] = (draft.ing[pid] || 0) + qty; rerender(); }
+      return;
+    }
+    const b = ev.target.closest('[data-x]');
+    if (!b) return;
+    if (b.dataset.x === 'cancel') { closeModal(); return; }
+    const name = m.querySelector('#recName')?.value;
+    if (name !== undefined) draft.name = name;
+    if (!Object.keys(draft.ing).length) { toast('Aggiungi almeno un ingrediente.', 'warn'); return; }
+    closeModal();
+    const id = saveCustomRecipe(dayIdx, slot, person, {
+      name: draft.name, ingredients: draft.ing, cat: base.cat, time: draft.time,
+    });
+    save();
+    toast(id ? 'Pasto personalizzato salvato: spesa e dispensa aggiornate.' : 'Non è stato possibile salvare il pasto.', id ? 'ok' : 'warn');
+    renderPlanner(container);
+  });
+}
+
 // Chiede motivo e ampiezza del salto: un pasto, entrambi i profili o l'intera giornata.
 function openSkipModal(dayIdx, slot, person) {
   const label = person === 'f' ? state.settings.profileF : state.settings.profileE;
@@ -561,6 +699,10 @@ function openSkipModal(dayIdx, slot, person) {
             ${Object.entries(SKIP_REASONS).map(([k, v], i) => `<button class="chip skip-reason ${i === 0 ? 'on' : ''}" data-reason="${k}">${esc(v)}</button>`).join('')}
           </div>
         </div>
+        <hr class="sep">
+        <p style="margin:0 0 6px"><b>Hai mangiato altro al posto suo?</b></p>
+        <p class="faint" style="margin-top:0">Saltare il pasto del piano non vuol dire restare a digiuno: indica cosa hai preso fuori e il bilancio calorico della giornata resta veritiero. Puoi anche lasciare vuoto e compilarlo dopo.</p>
+        ${outsideFieldsHtml(null)}
       </div>
       <div class="modal-actions" style="flex-wrap:wrap;gap:6px">
         <button class="btn ghost" data-x="cancel">Annulla</button>
@@ -569,6 +711,7 @@ function openSkipModal(dayIdx, slot, person) {
         <button class="btn" data-x="day">Tutta la giornata</button>
       </div>`);
     let reason = 'fuori';
+    wireOutsideFields(m);
     m.addEventListener('click', (ev) => {
       const rb = ev.target.closest('[data-reason]');
       if (rb) {
@@ -578,8 +721,9 @@ function openSkipModal(dayIdx, slot, person) {
       }
       const b = ev.target.closest('[data-x]');
       if (!b) return;
+      const outside = readOutside(m);
       closeModal();
-      resolve(b.dataset.x === 'cancel' ? null : { reason, scope: b.dataset.x });
+      resolve(b.dataset.x === 'cancel' ? null : { reason, scope: b.dataset.x, outside });
     });
   });
 }

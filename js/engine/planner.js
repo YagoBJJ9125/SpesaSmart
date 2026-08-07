@@ -393,6 +393,65 @@ export function setMealRecipe(dayIdx, slot, person, recipeId) {
   if (state.recipes[recipeId]) state.plan[dayIdx].meals[slot][person].recipe = recipeId;
 }
 
+// Cambia la ricetta di un pasto tenendo allineata la dispensa: se il pasto risultava
+// già consumato, rimette in dispensa gli ingredienti vecchi e scala quelli nuovi,
+// altrimenti la dispensa resterebbe scalata per un piatto che non hai mangiato.
+export function changeMealRecipe(dayIdx, slot, person, recipeId) {
+  if (!state.recipes[recipeId]) return false;
+  const wasConsumed = isConsumed(dayIdx, slot, person);
+  if (wasConsumed) undoMeal(dayIdx, slot, person);
+  setMealRecipe(dayIdx, slot, person, recipeId);
+  if (wasConsumed) consumeMeal(dayIdx, slot, person);
+  pruneCustomRecipes();
+  return true;
+}
+
+// Ricetta personalizzata per un singolo pasto: nome, ingredienti e quantità decisi da te.
+// Diventa una ricetta a tutti gli effetti, quindi entra in fabbisogno, spesa, dispensa,
+// scongelamenti e valori nutrizionali come tutte le altre.
+export function saveCustomRecipe(dayIdx, slot, person, { name, ingredients, cat, time, instructions }) {
+  const base = mealRecipe(dayIdx, slot, person);
+  const clean = {};
+  for (const [pid, q] of Object.entries(ingredients || {})) {
+    const v = Math.round(+q || 0);
+    if (product(pid) && v > 0) clean[pid] = v;
+  }
+  if (!Object.keys(clean).length) return null;
+  const id = 'custom_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  state.recipes[id] = {
+    name: (name || '').trim() || `${base?.name || 'Pasto'} (personalizzato)`,
+    cat: cat || base?.cat || 'Pranzo/Cena',
+    profile: person,
+    time: Math.max(1, Math.round(+time || base?.time || 15)),
+    ingredients: clean,
+    instructions: instructions && instructions.length ? instructions : (base?.instructions || []),
+    tags: base?.tags ? [...base.tags] : [],
+    storage: base?.storage || '',
+    source: 'Ricetta personalizzata',
+    custom: true,
+  };
+  changeMealRecipe(dayIdx, slot, person, id);
+  return id;
+}
+
+// Le ricette personalizzate che nessun pasto usa più non servono a niente: via.
+export function pruneCustomRecipes() {
+  const used = new Set();
+  for (const day of state.plan) {
+    for (const slot of MEAL_SLOTS) {
+      for (const person of ['f', 'e']) {
+        const rid = day?.meals?.[slot]?.[person]?.recipe;
+        if (rid) used.add(rid);
+      }
+    }
+  }
+  // Una ricetta personalizzata citata da un pasto saltato va comunque conservata.
+  for (const s of Object.values(state.mealSkips || {})) if (s.recipe) used.add(s.recipe);
+  for (const [id, r] of Object.entries(state.recipes)) {
+    if (r.custom && !used.has(id)) delete state.recipes[id];
+  }
+}
+
 // --- consumo pasti ----------------------------------------------------------
 // `portions` = {pid: frazione mangiata} (1 tutto, 0.5 metà, 0 avanzato tutto).
 // Quello che non mangi non viene scalato dalla dispensa: resta lì come avanzo e
@@ -534,12 +593,52 @@ export function closeLeftover(id, { consumeStock = true } = {}) {
   state.leftovers.splice(idx, 1);
 }
 
+// --- bilancio calorico della giornata ---------------------------------------
+// Le calorie che contano sono quelle davvero assunte: dai pasti consumati si usano
+// le quantità effettivamente scalate dalla dispensa (quindi al netto degli avanzi),
+// dai pasti saltati quello che hai dichiarato di aver mangiato fuori.
+export function dayEnergy(dayIdx, person) {
+  const target = person === 'f' ? state.settings.targetKcalF : state.settings.targetKcalE;
+  let eaten = 0, outside = 0, planned = 0, skippedPlanned = 0;
+  let skipsWithoutOutside = 0;
+  const slots = [];
+  for (const slot of MEAL_SLOTS) {
+    const key = mealKey(dayIdx, slot, person);
+    const rec = state.mealConsumption[key];
+    const skip = state.mealSkips?.[key];
+    const plannedKcal = mealKcal(dayIdx, slot, person);
+    if (rec) {
+      const kcal = Math.round(recipeNutrition({ ingredients: rec.used || {} }, 1).kcal);
+      eaten += kcal;
+      slots.push({ slot, status: 'eaten', kcal, plannedKcal, left: rec.left || null });
+    } else if (skip) {
+      const kcal = Math.round(skip.outside?.kcal || 0);
+      outside += kcal;
+      skippedPlanned += plannedKcal;
+      if (!skip.outside) skipsWithoutOutside++;
+      slots.push({ slot, status: 'skipped', kcal, plannedKcal, outside: skip.outside || null, reason: skip.reason });
+    } else {
+      planned += plannedKcal;
+      slots.push({ slot, status: 'pending', kcal: 0, plannedKcal });
+    }
+  }
+  const soFar = eaten + outside;
+  const projected = soFar + planned;
+  return {
+    person, target, eaten, outside, planned, skippedPlanned, soFar, projected,
+    slots, skipsWithoutOutside,
+    delta: projected - target,
+    pctSoFar: target > 0 ? Math.round((soFar / target) * 100) : 0,
+    pctProjected: target > 0 ? Math.round((projected / target) * 100) : 0,
+  };
+}
+
 // --- pasti saltati ----------------------------------------------------------
 // Saltare un pasto (mangio fuori, digiuno, imprevisto) non tocca la dispensa: gli
 // ingredienti restano lì. Da qui discende tutto il resto — il fabbisogno della
 // settimana cala, la lista della spesa si accorcia e quello che è già stato comprato
 // diventa scorta che riduce la spesa delle settimane successive.
-export function skipMeal(dayIdx, slot, person, reason = 'fuori') {
+export function skipMeal(dayIdx, slot, person, reason = 'fuori', outside = null) {
   const key = mealKey(dayIdx, slot, person);
   if (state.mealConsumption[key]) return false;   // già consumato: prima va annullato
   if (!state.mealSkips) state.mealSkips = {};
@@ -550,7 +649,18 @@ export function skipMeal(dayIdx, slot, person, reason = 'fuori') {
     recipe: state.plan[dayIdx]?.meals?.[slot]?.[person]?.recipe || null,
     kcal: Math.round(nut.kcal),
     cost: nut.cost,
+    ...(outside && (outside.kcal > 0 || outside.desc) ? { outside: { desc: outside.desc || '', kcal: Math.max(0, Math.round(+outside.kcal || 0)) } } : {}),
   };
+  return true;
+}
+
+// Cosa hai mangiato fuori al posto del pasto saltato: entra nel bilancio calorico
+// della giornata ma non tocca la dispensa, perché non viene da casa.
+export function setMealOutside(dayIdx, slot, person, outside) {
+  const s = state.mealSkips?.[mealKey(dayIdx, slot, person)];
+  if (!s) return false;
+  if (!outside || (!outside.desc && !(outside.kcal > 0))) delete s.outside;
+  else s.outside = { desc: outside.desc || '', kcal: Math.max(0, Math.round(+outside.kcal || 0)) };
   return true;
 }
 
@@ -571,7 +681,7 @@ export const SKIP_REASONS = {
 // Riepilogo dei pasti saltati di una settimana: quanto cibo (e valore) resta in dispensa.
 export function skipSummary(week) {
   const items = [];
-  let kcal = 0, cost = 0;
+  let kcal = 0, cost = 0, outsideKcal = 0, withoutOutside = 0;
   for (let d = (week - 1) * 7; d < week * 7; d++) {
     for (const slot of MEAL_SLOTS) {
       for (const person of ['f', 'e']) {
@@ -583,14 +693,17 @@ export function skipSummary(week) {
           reasonLabel: SKIP_REASONS[s.reason] || SKIP_REASONS.altro,
           recipeName: r?.nameOverride || r?.name || '—',
           kcal: s.kcal || 0, cost: s.cost || 0,
+          outside: s.outside || null,
         });
         kcal += s.kcal || 0;
         cost += s.cost || 0;
+        outsideKcal += s.outside?.kcal || 0;
+        if (!s.outside) withoutOutside++;
       }
     }
   }
   items.sort((a, b) => a.dayIdx - b.dayIdx || MEAL_SLOTS.indexOf(a.slot) - MEAL_SLOTS.indexOf(b.slot));
-  return { items, count: items.length, kcal, cost: Math.round(cost * 100) / 100 };
+  return { items, count: items.length, kcal, outsideKcal, withoutOutside, cost: Math.round(cost * 100) / 100 };
 }
 
 // Ingredienti liberati dai pasti saltati della settimana: {pid: qty}. Sono già in dispensa

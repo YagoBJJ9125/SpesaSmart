@@ -2,10 +2,11 @@
 import { state, save, product } from '../core/store.js';
 import { esc, fmtQty, fmtDayMonth, onAction, toast } from '../core/dom.js';
 import { SLOT_LABELS } from '../data/plan.js';
-import { todayDayIndex, consumeMeal, undoMeal, skipMeal, unskipMeal, mealIngredients, dayName, isoForDay, currentWeek, shoppingTrip, activeLeftovers, closeLeftover } from '../engine/planner.js';
+import { todayDayIndex, consumeMeal, undoMeal, skipMeal, unskipMeal, setMealOutside, mealIngredients, dayName, isoForDay, currentWeek, shoppingTrip, activeLeftovers, closeLeftover } from '../engine/planner.js';
 import { prepReminders, todayAgenda } from '../engine/prep.js';
 import { thawAgenda, markThawDone, undoThawDone, isFrozen } from '../engine/freezer.js';
 import { pieceLabel } from '../data/portions.js';
+import { energyCardHtml, openOutsideModal } from './energy.js';
 
 // Ingredienti di un pasto con equivalenza in pezzi, così non serve pesare tutto.
 function ingredientChips(dayIdx, slot, person) {
@@ -65,6 +66,8 @@ export function renderPrep(container) {
   container.innerHTML = `
     <div class="section-title"><h2>🧑‍🍳 Segretario</h2></div>
     <p class="muted" style="margin-top:-6px">${esc(dayName(d))} ${esc(fmtDayMonth(isoForDay(d)))} · cosa fare oggi, cosa tirare fuori dal congelatore, cosa preparare per domani.</p>
+
+    ${energyCardHtml(d, { title: 'oggi' })}
 
     <div class="card ${urgentCount ? 'accent-card' : ''}">
       <div class="row between">
@@ -191,6 +194,13 @@ export function renderPrep(container) {
       renderPrep(container);
     },
     unskip: (ds) => { unskipMeal(d, ds.slot, ds.person); save(); toast('Pasto rimesso in programma.', 'ok'); renderPrep(container); },
+    editOutside: async (ds) => {
+      const res = await openOutsideModal(+ds.day, ds.slot, ds.person);
+      if (res === undefined) return;
+      setMealOutside(+ds.day, ds.slot, ds.person, res);
+      save(); toast(res.kcal > 0 ? `Registrate ${res.kcal} kcal mangiate fuori.` : 'Pasto fuori casa rimosso dal bilancio.', 'ok');
+      renderPrep(container);
+    },
     leftoverDone: (ds) => {
       closeLeftover(ds.id, { consumeStock: true });
       save(); toast('Avanzo chiuso: tolto anche dalla dispensa.', 'ok'); renderPrep(container);
