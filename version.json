@@ -1,5 +1,5 @@
 {
-  "version": "15.3.0",
+  "version": "15.4.0",
   "name": "SpesaSmart modulare",
-  "notes": "Aggiornamento affidabile: il tasto Aggiorna confronta la versione del codice in esecuzione con quella pubblicata. Inizio settimana scelto da te con date reali, spesa con prezzi/formati/quantità modificabili e conferma del giro di spesa con verifica di copertura, riepilogo copertura in dispensa, Segretario con promemoria di scongelamento, ingredienti anche in pezzi, fondo pagina non più tagliato."
+  "notes": "Salta pasto con ricalcolo di fabbisogno, spesa e dispensa; kcal extra con conferma esplicita e effetto visibile sul pasto interessato."
 }

@@ -2,6 +2,7 @@
 import { state } from '../core/store.js';
 import { mealNutrition } from './planner.js';
 import { MEAL_SLOTS } from '../data/plan.js';
+import { isSkipped } from './calc.js';
 
 const TAG_NOTES = {
   'low-carb': 'coerente con la dieta low-carb di {E}',
@@ -24,6 +25,7 @@ export function weekTagCounts(week) {
   for (let d = (week - 1) * 7; d < week * 7; d++) {
     for (const slot of MEAL_SLOTS) {
       for (const person of ['f', 'e']) {
+        if (isSkipped(d, slot, person)) continue;   // un pasto saltato non conta nel bilancio settimanale
         const r = state.recipes[state.plan[d]?.meals?.[slot]?.[person]?.recipe];
         if (!r) continue;
         for (const t of r.tags || []) counts[t] = (counts[t] || 0) + 1;

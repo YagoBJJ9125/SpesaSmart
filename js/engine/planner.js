@@ -1,6 +1,6 @@
 // Motore del piano: date, fabbisogni, copertura dispensa, lista spesa, proiezioni.
 import { state, product, addStock, setStock } from '../core/store.js';
-import { recipeNutrition, slotScale, mealKey, isConsumed } from './calc.js';
+import { recipeNutrition, slotScale, mealKey, isConsumed, isSkipped, isPending } from './calc.js';
 import { MEAL_SLOTS } from '../data/plan.js';
 import { SUB_GROUPS } from '../data/products.js';
 import { HOUSEHOLD_ITEMS } from '../data/household.js';
@@ -77,13 +77,14 @@ export function mealNutrition(dayIdx, slot, person) {
 }
 
 // --- fabbisogno settimanale -------------------------------------------------
-// Ritorna il fabbisogno dei pasti NON ancora consumati della settimana.
+// Ritorna il fabbisogno dei pasti ancora in gioco della settimana: esclude sia quelli
+// già consumati sia quelli saltati (mangiati fuori), che non toccano la dispensa.
 export function weekNeeds(week) {
   const needs = {};
   for (let d = (week - 1) * 7; d < week * 7; d++) {
     for (const slot of MEAL_SLOTS) {
       for (const person of ['f', 'e']) {
-        if (isConsumed(d, slot, person)) continue;
+        if (!isPending(d, slot, person)) continue;
         const ing = mealIngredients(d, slot, person);
         for (const [pid, q] of Object.entries(ing)) needs[pid] = (needs[pid] || 0) + q;
       }
@@ -109,7 +110,7 @@ export function weekCoverage(week) {
     for (const slot of MEAL_SLOTS) {
       for (const person of ['f', 'e']) {
         const key = mealKey(d, slot, person);
-        if (isConsumed(d, slot, person)) continue;
+        if (!isPending(d, slot, person)) continue;
         const ing = mealIngredients(d, slot, person);
         const missing = [];
         for (const [pid0, q] of Object.entries(ing)) {
@@ -394,6 +395,7 @@ export function setMealRecipe(dayIdx, slot, person, recipeId) {
 // --- consumo pasti ----------------------------------------------------------
 export function consumeMeal(dayIdx, slot, person) {
   if (isConsumed(dayIdx, slot, person)) return;
+  if (isSkipped(dayIdx, slot, person)) return;   // prima va rimesso in programma
   const week = weekOfDay(dayIdx);
   const ing = mealIngredients(dayIdx, slot, person);
   const used = {};      // quantità effettivamente scalata (mai più di quanto c'era)
@@ -417,6 +419,82 @@ export function undoMeal(dayIdx, slot, person) {
   if (!rec) return;
   for (const [pid, q] of Object.entries(rec.used)) addStock(pid, q);
   delete state.mealConsumption[mealKey(dayIdx, slot, person)];
+}
+
+// --- pasti saltati ----------------------------------------------------------
+// Saltare un pasto (mangio fuori, digiuno, imprevisto) non tocca la dispensa: gli
+// ingredienti restano lì. Da qui discende tutto il resto — il fabbisogno della
+// settimana cala, la lista della spesa si accorcia e quello che è già stato comprato
+// diventa scorta che riduce la spesa delle settimane successive.
+export function skipMeal(dayIdx, slot, person, reason = 'fuori') {
+  const key = mealKey(dayIdx, slot, person);
+  if (state.mealConsumption[key]) return false;   // già consumato: prima va annullato
+  if (!state.mealSkips) state.mealSkips = {};
+  const nut = mealNutrition(dayIdx, slot, person);
+  state.mealSkips[key] = {
+    at: new Date().toISOString(),
+    reason,
+    recipe: state.plan[dayIdx]?.meals?.[slot]?.[person]?.recipe || null,
+    kcal: Math.round(nut.kcal),
+    cost: nut.cost,
+  };
+  return true;
+}
+
+export function unskipMeal(dayIdx, slot, person) {
+  if (state.mealSkips) delete state.mealSkips[mealKey(dayIdx, slot, person)];
+}
+
+export { isSkipped, isPending };
+
+export const SKIP_REASONS = {
+  fuori: 'Mangio fuori',
+  ospiti: 'Invito o ospiti',
+  salto: 'Salto il pasto',
+  avanzi: 'Mangio avanzi',
+  altro: 'Altro motivo',
+};
+
+// Riepilogo dei pasti saltati di una settimana: quanto cibo (e valore) resta in dispensa.
+export function skipSummary(week) {
+  const items = [];
+  let kcal = 0, cost = 0;
+  for (let d = (week - 1) * 7; d < week * 7; d++) {
+    for (const slot of MEAL_SLOTS) {
+      for (const person of ['f', 'e']) {
+        const s = state.mealSkips?.[mealKey(d, slot, person)];
+        if (!s) continue;
+        const r = mealRecipe(d, slot, person);
+        items.push({
+          dayIdx: d, slot, person, reason: s.reason,
+          reasonLabel: SKIP_REASONS[s.reason] || SKIP_REASONS.altro,
+          recipeName: r?.nameOverride || r?.name || '—',
+          kcal: s.kcal || 0, cost: s.cost || 0,
+        });
+        kcal += s.kcal || 0;
+        cost += s.cost || 0;
+      }
+    }
+  }
+  items.sort((a, b) => a.dayIdx - b.dayIdx || MEAL_SLOTS.indexOf(a.slot) - MEAL_SLOTS.indexOf(b.slot));
+  return { items, count: items.length, kcal, cost: Math.round(cost * 100) / 100 };
+}
+
+// Ingredienti liberati dai pasti saltati della settimana: {pid: qty}. Sono già in dispensa
+// (o non verranno comprati) e serviranno per i pasti successivi.
+export function skippedSurplus(week) {
+  const out = {};
+  for (let d = (week - 1) * 7; d < week * 7; d++) {
+    for (const slot of MEAL_SLOTS) {
+      for (const person of ['f', 'e']) {
+        if (!isSkipped(d, slot, person)) continue;
+        for (const [pid, q] of Object.entries(mealIngredients(d, slot, person))) {
+          out[pid] = (out[pid] || 0) + q;
+        }
+      }
+    }
+  }
+  return out;
 }
 
 // --- proiezione dispensa ----------------------------------------------------
@@ -472,7 +550,7 @@ export function coverageReport(fromISO, toISO) {
     const w = weekOfDay(d);
     for (const slot of MEAL_SLOTS) {
       for (const person of ['f', 'e']) {
-        if (isConsumed(d, slot, person)) continue;
+        if (!isPending(d, slot, person)) continue;
         const ing = mealIngredients(d, slot, person);
         if (!Object.keys(ing).length) continue;
         meals++;

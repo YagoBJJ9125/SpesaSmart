@@ -264,7 +264,30 @@ html[data-theme="dark"] .missing-list, @media (prefers-color-scheme:dark){.missi
 .meal-swap{display:flex;flex-direction:column;gap:5px;margin-top:4px;min-width:0}
 .meal-swap select{font-size:.76rem;padding:8px;width:100%;max-width:100%;min-width:0;text-overflow:ellipsis}
 
-.kcal-extra-box{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.meal-card.skipped{opacity:.6;filter:grayscale(.35)}
+.meal-card.skipped .rname{text-decoration:line-through}
+.coverage-row.skip{color:var(--text-muted)}
+.extra-chip{background:var(--warn-soft);color:var(--warn);border-radius:99px;padding:1px 8px;font-weight:800}
+
+/* ---------- kcal extra: bozza e conferma ---------- */
+.kcal-extra-box{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
+.extra-card.dirty{border-color:var(--warn);box-shadow:var(--shadow-md)}
+.extra-person{border:1px solid var(--border-soft);border-radius:14px;padding:11px;background:var(--surface-2)}
+.extra-head{font-size:.74rem;text-transform:uppercase;letter-spacing:.04em;font-weight:850;color:var(--text-muted);margin-bottom:8px}
+.extra-fields{display:grid;grid-template-columns:minmax(90px,1fr) minmax(110px,1.3fr);gap:8px}
+.extra-effect{margin-top:9px;font-size:.78rem;line-height:1.4;background:var(--accent-soft);color:var(--text);border-radius:10px;padding:7px 9px}
+.extra-effect.muted{background:transparent;color:var(--text-faint);padding:2px 0}
+.extra-effect.warn{background:var(--warn-soft);color:var(--warn)}
+.extra-effect .warnline{color:var(--danger);font-weight:750}
+
+/* ---------- pasti saltati ---------- */
+.skip-card{border-left:4px solid var(--text-faint)}
+.skip-lines{display:flex;flex-direction:column;gap:2px;margin-top:8px}
+.skip-line{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;font-size:.8rem;padding:6px 0;border-bottom:1px dashed var(--border-soft)}
+.skip-line:last-child{border-bottom:0}
+.chip.skip-reason{cursor:pointer}
+.agenda-item.skipped{opacity:.6}
+.agenda-item.skipped .agenda-time{text-decoration:line-through}
 
 /* ---------- Recipe modal ---------- */
 .modal-backdrop{position:fixed;inset:0;background:rgba(10,18,13,.5);backdrop-filter:blur(2px);display:flex;align-items:flex-end;justify-content:center;z-index:100;animation:fadein .15s ease}

@@ -60,6 +60,7 @@ export function defaultState() {
     pantryExpected: {},                  // valore atteso calcolato dall'app (guardia modifiche)
     purchaseLog: [],                     // [{pid, qty, at, week}] acquisti registrati
     mealConsumption: {},                 // {'day:slot:person': {at, used}}
+    mealSkips: {},                       // {'day:slot:person': {at, reason, recipe, kcal, cost}} pasti non fatti in casa
     substitutions: {},                   // {[week]: {origPid: newPid}}
     packOverrides: {},                   // {[week]: {rowKey: packs}}
     rowOverrides: {},                    // {[week]: {rowKey: {packQty, price}}} formato/prezzo reali trovati al supermercato

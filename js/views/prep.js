@@ -1,7 +1,7 @@
 // Vista Segretario: cosa fare oggi, cosa tirare fuori dal congelatore, cosa preparare stasera.
 import { state, save, product } from '../core/store.js';
 import { esc, fmtQty, fmtDayMonth, onAction, toast } from '../core/dom.js';
-import { todayDayIndex, consumeMeal, undoMeal, mealIngredients, dayName, isoForDay, currentWeek, shoppingTrip } from '../engine/planner.js';
+import { todayDayIndex, consumeMeal, undoMeal, skipMeal, unskipMeal, mealIngredients, dayName, isoForDay, currentWeek, shoppingTrip } from '../engine/planner.js';
 import { prepReminders, todayAgenda } from '../engine/prep.js';
 import { thawAgenda, markThawDone, undoThawDone, isFrozen } from '../engine/freezer.js';
 import { pieceLabel } from '../data/portions.js';
@@ -106,18 +106,25 @@ export function renderPrep(container) {
         <button class="sub-link" data-action="toggleIngredients">${openIng ? '▾ nascondi ingredienti' : '▸ mostra ingredienti'}</button>
       </div>
       ${agenda.map(a => `
-        <div class="agenda-item">
+        <div class="agenda-item ${a.skipped ? 'skipped' : ''}">
           <div class="agenda-time">${esc(a.slotLabel)}</div>
           <div style="flex:1;min-width:0">
             <div class="row between">
               <b class="${a.person === 'f' ? 'badge fed' : 'badge ema'}">${a.person === 'f' ? esc(state.settings.profileF) : esc(state.settings.profileE)}</b>
-              <button class="btn small ${a.done ? 'ghost' : (a.person === 'f' ? 'fed' : 'ema')}" data-action="${a.done ? 'undo' : 'consume'}" data-slot="${a.slot}" data-person="${a.person}">
-                ${a.done ? '↺ Annulla' : '✓ Fatto'}
-              </button>
+              <div class="row" style="gap:5px">
+                ${a.skipped ? `
+                  <button class="btn small ghost" data-action="unskip" data-slot="${a.slot}" data-person="${a.person}">↺ Rimetti</button>`
+                : `
+                  <button class="btn small ${a.done ? 'ghost' : (a.person === 'f' ? 'fed' : 'ema')}" data-action="${a.done ? 'undo' : 'consume'}" data-slot="${a.slot}" data-person="${a.person}">
+                    ${a.done ? '↺ Annulla' : '✓ Fatto'}
+                  </button>
+                  ${a.done ? '' : `<button class="btn small ghost" data-action="skip" data-slot="${a.slot}" data-person="${a.person}" title="Non lo mangio a casa">🚫</button>`}`}
+              </div>
             </div>
             <div style="font-weight:800;font-size:.9rem;margin-top:3px">${esc(a.recipe.name)}</div>
-            ${a.missing.length ? `<div class="faint" style="color:var(--warn)">⚠ Mancano: ${a.missing.map(m => esc(m.name)).join(', ')}</div>` : ''}
-            ${openIng && !a.done ? ingredientChips(d, a.slot, a.person) : ''}
+            ${a.skipped ? '<div class="faint">🚫 Saltato: gli ingredienti restano in dispensa.</div>' : ''}
+            ${!a.skipped && a.missing.length ? `<div class="faint" style="color:var(--warn)">⚠ Mancano: ${a.missing.map(m => esc(m.name)).join(', ')}</div>` : ''}
+            ${openIng && !a.done && !a.skipped ? ingredientChips(d, a.slot, a.person) : ''}
           </div>
         </div>`).join('') || '<div class="empty-state">Nessun pasto pianificato per oggi.</div>'}
     </div>
@@ -149,6 +156,12 @@ export function renderPrep(container) {
   onAction(container, {
     consume: (ds) => { consumeMeal(d, ds.slot, ds.person); save(); toast('Segnato come consumato.', 'ok'); renderPrep(container); },
     undo: (ds) => { undoMeal(d, ds.slot, ds.person); save(); renderPrep(container); },
+    skip: (ds) => {
+      skipMeal(d, ds.slot, ds.person, 'fuori');
+      save(); toast('Pasto saltato: gli ingredienti restano in dispensa e la spesa si aggiorna.', 'ok');
+      renderPrep(container);
+    },
+    unskip: (ds) => { unskipMeal(d, ds.slot, ds.person); save(); toast('Pasto rimesso in programma.', 'ok'); renderPrep(container); },
     doThaw: (ds) => { markThawDone(+ds.day, ds.pid); save(); toast('Segnato: è in frigo a scongelare.', 'ok'); renderPrep(container); },
     undoThaw: (ds) => { undoThawDone(+ds.day, ds.pid); save(); renderPrep(container); },
     toggleIngredients: () => { state.ui.prepIngredients = !openIng; save(); renderPrep(container); },

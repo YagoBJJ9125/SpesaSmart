@@ -34,3 +34,13 @@ export function mealKey(dayIdx, slot, person) { return `${dayIdx}:${slot}:${pers
 export function isConsumed(dayIdx, slot, person) {
   return !!state.mealConsumption[mealKey(dayIdx, slot, person)];
 }
+
+// Pasto saltato: non lo mangi a casa, quindi non consuma dispensa e non entra nella spesa.
+export function isSkipped(dayIdx, slot, person) {
+  return !!state.mealSkips?.[mealKey(dayIdx, slot, person)];
+}
+
+// Pasto ancora "in gioco": né consumato né saltato. È l'unico che genera fabbisogno.
+export function isPending(dayIdx, slot, person) {
+  return !isConsumed(dayIdx, slot, person) && !isSkipped(dayIdx, slot, person);
+}

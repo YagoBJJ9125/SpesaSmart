@@ -1,17 +1,22 @@
 // Vista Dashboard: colpo d'occhio su budget, kcal, dispensa e casa.
 import { state } from '../core/store.js';
 import { $, esc, eur, onAction, fmtDate } from '../core/dom.js';
-import { currentWeek, todayDayIndex, weekTotals, stockAlerts, mealRecipe, mealKcal, isoForDay, dayName, weekStartISO, weekEndISO } from '../engine/planner.js';
+import { currentWeek, todayDayIndex, weekTotals, stockAlerts, mealRecipe, mealKcal, isoForDay, dayName, weekStartISO, weekEndISO, skipSummary } from '../engine/planner.js';
 import { weekDietSummary } from '../engine/reasons.js';
 import { householdDue, householdMonthlyEstimate, householdForecast, householdWeekSummary } from '../engine/household.js';
-import { isConsumed } from '../engine/calc.js';
+import { isConsumed, isSkipped } from '../engine/calc.js';
 import { MEAL_SLOTS, SLOT_LABELS } from '../data/plan.js';
 
+// Un pasto saltato non entra nel fabbisogno della giornata: altrimenti il totale
+// mostrerebbe calorie che non mangerai.
 function kcalToday(person) {
   const d = todayDayIndex();
-  let sum = 0;
-  for (const slot of MEAL_SLOTS) sum += mealKcal(d, slot, person);
-  return sum;
+  let sum = 0, skipped = 0;
+  for (const slot of MEAL_SLOTS) {
+    if (isSkipped(d, slot, person)) { skipped++; continue; }
+    sum += mealKcal(d, slot, person);
+  }
+  return { kcal: sum, skipped };
 }
 
 function pct(a, b) { return b > 0 ? Math.min(100, Math.round((a / b) * 100)) : 0; }
@@ -30,6 +35,7 @@ export function renderDashboard(container) {
   const hhDue = householdDue(week).filter(x => x.inWeek || x.overdue);
   const diet = weekDietSummary(week);
   const kf = kcalToday('f'), ke = kcalToday('e');
+  const skips = skipSummary(week);
   const forecast = householdForecast(21).slice(0, 4);
 
   container.innerHTML = `
@@ -66,19 +72,22 @@ export function renderDashboard(container) {
         <div class="profile-strip">
           <div class="profile-card f">
             <div class="name">${esc(state.settings.profileF)}${day?.gymF ? ' 💪' : ''}</div>
-            <div class="kcal">${kf} <span class="muted" style="font-size:.7rem">/ ${state.settings.targetKcalF} kcal</span></div>
-            <div class="bar progress"><i style="width:${pct(kf, state.settings.targetKcalF)}%;background:var(--fed)"></i></div>
+            <div class="kcal">${kf.kcal} <span class="muted" style="font-size:.7rem">/ ${state.settings.targetKcalF} kcal</span></div>
+            ${kf.skipped ? `<div class="faint">🚫 ${kf.skipped} ${kf.skipped === 1 ? 'pasto saltato' : 'pasti saltati'} oggi</div>` : ''}
+            <div class="bar progress"><i style="width:${pct(kf.kcal, state.settings.targetKcalF)}%;background:var(--fed)"></i></div>
           </div>
           <div class="profile-card e">
             <div class="name">${esc(state.settings.profileE)}</div>
-            <div class="kcal">${ke} <span class="muted" style="font-size:.7rem">/ ${state.settings.targetKcalE} kcal</span></div>
-            <div class="bar progress"><i style="width:${pct(ke, state.settings.targetKcalE)}%;background:var(--ema)"></i></div>
+            <div class="kcal">${ke.kcal} <span class="muted" style="font-size:.7rem">/ ${state.settings.targetKcalE} kcal</span></div>
+            ${ke.skipped ? `<div class="faint">🚫 ${ke.skipped} ${ke.skipped === 1 ? 'pasto saltato' : 'pasti saltati'} oggi</div>` : ''}
+            <div class="bar progress"><i style="width:${pct(ke.kcal, state.settings.targetKcalE)}%;background:var(--ema)"></i></div>
           </div>
         </div>
       </div>
 
       <div class="card">
         <h3>Equilibrio della dieta – settimana ${week}</h3>
+        ${skips.count ? `<div class="faint" style="margin-bottom:6px">🚫 ${skips.count} ${skips.count === 1 ? 'pasto saltato' : 'pasti saltati'} questa settimana: non contano nel bilancio e restano in dispensa (${eur(skips.cost)}).</div>` : ''}
         <div class="stack" style="gap:7px">
           ${diet.map(r => `
             <div class="row between" style="font-size:.82rem">

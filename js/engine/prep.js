@@ -3,7 +3,7 @@ import { state } from '../core/store.js';
 import { MEAL_SLOTS, SLOT_LABELS } from '../data/plan.js';
 import { mealRecipe, mealIngredients, isoForDay, weekOfDay } from './planner.js';
 import { weekCoverage } from './planner.js';
-import { isConsumed } from './calc.js';
+import { isConsumed, isSkipped, isPending } from './calc.js';
 import { addDays, todayISO } from '../core/dom.js';
 
 const PREP_HINTS = [
@@ -20,6 +20,7 @@ export function prepReminders(dayIdx) {
   const out = [];
   for (const slot of MEAL_SLOTS) {
     for (const person of ['f', 'e']) {
+      if (!isPending(nextDay, slot, person)) continue;   // niente preparativi per pasti saltati o già fatti
       const r = mealRecipe(nextDay, slot, person);
       if (!r) continue;
       const text = (r.instructions || []).join(' ');
@@ -47,6 +48,7 @@ export function todayAgenda(dayIdx) {
       out.push({
         slot, slotLabel: SLOT_LABELS[slot], person, recipe: r,
         done: isConsumed(dayIdx, slot, person),
+        skipped: isSkipped(dayIdx, slot, person),
         missing: coverage[key]?.missing || [],
       });
     }

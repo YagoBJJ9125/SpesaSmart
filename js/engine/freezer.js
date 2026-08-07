@@ -4,7 +4,7 @@ import { state, product } from '../core/store.js';
 import { FREEZER_ITEMS, SLOT_HOURS } from '../data/freezer.js';
 import { SLOT_LABELS, MEAL_SLOTS } from '../data/plan.js';
 import { mealRecipe, mealIngredients, isoForDay, weekOfDay, shoppingTrip, dayName } from './planner.js';
-import { isConsumed } from './calc.js';
+import { isPending } from './calc.js';
 
 export { FREEZER_ITEMS };
 
@@ -76,7 +76,7 @@ export function thawTasks(fromDayIdx, horizonDays = 3, now = new Date()) {
       const eatAt = mealMoment(d, slot);
       if (eatAt < now) continue;                       // pasto già passato
       for (const person of ['f', 'e']) {
-        if (isConsumed(d, slot, person)) continue;
+        if (!isPending(d, slot, person)) continue;
         const r = mealRecipe(d, slot, person);
         if (!r) continue;
         for (const [pid, q] of Object.entries(mealIngredients(d, slot, person))) {
