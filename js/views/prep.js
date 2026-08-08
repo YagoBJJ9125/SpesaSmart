@@ -3,7 +3,7 @@ import { state, save, product } from '../core/store.js';
 import { esc, fmtQty, fmtDayMonth, onAction, toast } from '../core/dom.js';
 import { SLOT_LABELS } from '../data/plan.js';
 import { todayDayIndex, consumeMeal, undoMeal, skipMeal, unskipMeal, setMealOutside, mealIngredients, dayName, isoForDay, currentWeek, shoppingTrip, activeLeftovers, closeLeftover } from '../engine/planner.js';
-import { prepReminders, todayAgenda } from '../engine/prep.js';
+import { prepAgenda, todayAgenda, markPrepDone, undoPrepDone } from '../engine/prep.js';
 import { thawAgenda, markThawDone, undoThawDone, isFrozen } from '../engine/freezer.js';
 import { pieceLabel } from '../data/portions.js';
 import { energyCardHtml, openOutsideModal } from './energy.js';
@@ -50,24 +50,52 @@ function thawLineHtml(t) {
   </div>`;
 }
 
+function prepTaskHtml(t, urgent = false) {
+  const who = t.person === 'f' ? state.settings.profileF : state.settings.profileE;
+  const due = t.overdue ? 'da fare adesso' : `${t.dueAt.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })} di ${fmtDayMonth(t.dueISO)}`;
+  return `
+  <div class="thaw-item ${urgent ? 'urgent' : ''} ${t.done ? 'done' : ''}">
+    <div class="thaw-icon">${t.kind === 'soak' ? '🫘' : '⏲️'}</div>
+    <div style="flex:1;min-width:0">
+      <div class="thaw-title"><b>${esc(t.text)}</b></div>
+      <div class="thaw-meta">Per ${esc(t.recipe.nameOverride || t.recipe.name)} · ${esc(SLOT_LABELS[t.slot].toLowerCase())} di ${esc(dayName(t.dayIdx).toLowerCase())} ${esc(fmtDayMonth(isoForDay(t.dayIdx)))} · ${esc(who)}</div>
+      <div class="thaw-meta">⏱ ${esc(due)}</div>
+    </div>
+    <button class="btn small ${t.done ? 'ghost' : ''}" data-action="${t.done ? 'undoPrep' : 'doPrep'}" data-key="${esc(t.key)}">${t.done ? '↺ Annulla' : '✓ Fatto'}</button>
+  </div>`;
+}
+
 export function renderPrep(container) {
   const d = todayDayIndex();
   const day = state.plan[d];
   const agenda = todayAgenda(d);
-  const reminders = prepReminders(d);
-  const nextDayIdx = d + 1;
+  const prep = prepAgenda(d);
   const thaw = thawAgenda(d);
   const trip = shoppingTrip(currentWeek());
   const leftovers = activeLeftovers();
   const openIng = state.ui.prepIngredients !== false;
 
-  const urgentCount = thaw.now.length + thaw.today.length;
+  const urgentCount = thaw.now.length + thaw.today.length + prep.overdue.length + prep.today.length;
 
   container.innerHTML = `
     <div class="section-title"><h2>🧑‍🍳 Segretario</h2></div>
     <p class="muted" style="margin-top:-6px">${esc(dayName(d))} ${esc(fmtDayMonth(isoForDay(d)))} · cosa fare oggi, cosa tirare fuori dal congelatore, cosa preparare per domani.</p>
 
     ${energyCardHtml(d, { title: 'oggi' })}
+
+    <div class="card ${urgentCount ? 'accent-card' : ''}">
+      <div class="row between">
+        <h3 style="margin:0">🎯 Priorità di oggi</h3>
+        ${urgentCount ? `<span class="badge warn">${urgentCount} da fare</span>` : '<span class="badge ok">tutto sotto controllo</span>'}
+      </div>
+      <p class="faint" style="margin:5px 0 10px">Solo le azioni legate ai pasti reali di oggi e domani, ordinate per scadenza.</p>
+      ${prep.overdue.length ? `<h4 class="thaw-head danger">Preparazioni in ritardo</h4>${prep.overdue.map(t => prepTaskHtml(t, true)).join('')}` : ''}
+      ${prep.today.length ? `<h4 class="thaw-head">Preparazioni da fare oggi</h4>${prep.today.map(t => prepTaskHtml(t, true)).join('')}` : ''}
+      ${!prep.overdue.length && !prep.today.length && !thaw.now.length && !thaw.today.length ? '<div class="muted" style="font-size:.85rem">Nessun ammollo, marinatura o scongelamento urgente.</div>' : ''}
+      ${prep.soon.length ? `<h4 class="thaw-head">Più avanti</h4>${prep.soon.map(t => prepTaskHtml(t, false)).join('')}` : ''}
+      ${prep.done.length ? `<h4 class="thaw-head muted">Preparazioni completate</h4>${prep.done.map(t => prepTaskHtml(t, false)).join('')}` : ''}
+      <button class="btn ghost small" style="margin-top:10px" data-goto="settings">🔔 Gestisci notifiche e congelatore</button>
+    </div>
 
     <div class="card ${urgentCount ? 'accent-card' : ''}">
       <div class="row between">
@@ -162,18 +190,6 @@ export function renderPrep(container) {
     </div>
 
     <div class="card" style="margin-top:12px">
-      <h3>🌙 Da preparare stasera per domani${state.plan[nextDayIdx] ? ' (' + esc(dayName(nextDayIdx)) + ' ' + esc(fmtDayMonth(isoForDay(nextDayIdx))) + ')' : ''}</h3>
-      ${reminders.length === 0 ? '<div class="muted" style="font-size:.85rem">Nessuna preparazione anticipata necessaria: puoi cucinare tutto al momento.</div>' : `
-        <div class="stack" style="gap:8px">
-          ${reminders.map(r => `
-            <div class="tip-card">
-              <b>${esc(r.recipe)}</b> (${esc(r.slot)}, ${r.person === 'f' ? esc(state.settings.profileF) : esc(state.settings.profileE)})<br>
-              ${esc(r.text)}
-            </div>`).join('')}
-        </div>`}
-    </div>
-
-    <div class="card" style="margin-top:12px">
       <h3>💡 Prima di uscire</h3>
       <p style="font-size:.86rem;margin:0 0 10px">Nella spesa settimanale trovi la lista aggiornata con quantità e prezzi modificabili mentre sei al supermercato, e alla fine la conferma che verifica se hai preso abbastanza per arrivare al prossimo giro.</p>
       <div class="row">
@@ -211,6 +227,8 @@ export function renderPrep(container) {
     },
     doThaw: (ds) => { markThawDone(+ds.day, ds.pid); save(); toast('Segnato: è in frigo a scongelare.', 'ok'); renderPrep(container); },
     undoThaw: (ds) => { undoThawDone(+ds.day, ds.pid); save(); renderPrep(container); },
+    doPrep: (ds) => { markPrepDone(ds.key); save(); toast('Preparazione completata.', 'ok'); renderPrep(container); },
+    undoPrep: (ds) => { undoPrepDone(ds.key); save(); renderPrep(container); },
     toggleIngredients: () => { state.ui.prepIngredients = !openIng; save(); renderPrep(container); },
   });
 }

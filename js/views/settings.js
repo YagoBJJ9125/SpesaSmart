@@ -2,6 +2,7 @@
 import { state, save, resetAll, exportState, importState } from '../core/store.js';
 import { esc, onAction, toast, confirmModal, fmtDateShort, weekdayName } from '../core/dom.js';
 import { freezerCandidates, setFrozen } from '../engine/freezer.js';
+import { notificationStatus, requestPrepNotifications, disablePrepNotifications } from '../core/notifications.js';
 
 function field(label, inputHtml) {
   return `<div class="field"><label>${esc(label)}</label>${inputHtml}</div>`;
@@ -9,6 +10,8 @@ function field(label, inputHtml) {
 
 export function renderSettings(container) {
   const s = state.settings;
+  const notifStatus = notificationStatus();
+  const notifOn = s.prepNotifications && notifStatus === 'granted';
   container.innerHTML = `
     <div class="section-title"><h2>⚙️ Impostazioni</h2></div>
 
@@ -36,6 +39,22 @@ export function renderSettings(container) {
             </div>
             <button class="switch ${f.on ? 'on' : ''}" data-action="toggleFreezer" data-pid="${f.pid}" aria-label="Attiva o disattiva"></button>
           </div>`).join('')}
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="row between">
+        <div>
+          <h3 style="margin:0">🔔 Promemoria del Segretario</h3>
+          <p class="faint" style="margin:5px 0 0">Avvisi per scongelamenti, ammolli e preparazioni, calcolati sul pasto e sull'orario reale.</p>
+        </div>
+        <button class="switch ${notifOn ? 'on' : ''}" data-action="toggleNotifications" aria-label="Attiva o disattiva notifiche"></button>
+      </div>
+      <div class="notice ${notifOn ? 'info' : ''}" style="margin-top:10px">
+        <div>${notifStatus === 'unsupported' ? 'Questo browser non supporta le notifiche.'
+          : notifStatus === 'denied' ? 'Le notifiche sono bloccate nelle impostazioni del browser: riattivale per questo sito.'
+          : notifOn ? 'Notifiche attive. Il controllo avviene all’apertura, al ritorno nell’app e mentre resta attiva.'
+          : 'Notifiche disattivate. Tocca l’interruttore e consenti l’accesso quando richiesto.'}</div>
       </div>
     </div>
 
@@ -83,6 +102,16 @@ export function renderSettings(container) {
   });
 
   onAction(container, {
+    toggleNotifications: async () => {
+      if (notifOn) {
+        disablePrepNotifications();
+        toast('Promemoria telefonici disattivati.');
+      } else {
+        const ok = await requestPrepNotifications();
+        toast(ok ? 'Promemoria telefonici attivati.' : 'Permesso notifiche non concesso.', ok ? 'ok' : 'warn');
+      }
+      renderSettings(container);
+    },
     toggleFreezer: (ds) => {
       const cur = freezerCandidates().find(f => f.pid === ds.pid);
       setFrozen(ds.pid, !cur?.on);

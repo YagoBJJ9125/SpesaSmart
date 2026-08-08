@@ -93,9 +93,16 @@ export function openModal(html) {
   closeModal();
   modalRoot = document.createElement('div');
   modalRoot.className = 'modal-backdrop';
-  modalRoot.innerHTML = `<div class="modal" role="dialog">${html}</div>`;
-  modalRoot.addEventListener('click', (ev) => { if (ev.target === modalRoot) closeModal(); });
+  modalRoot.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
+    <button class="modal-close" type="button" data-modal-close aria-label="Chiudi">×</button>
+    ${html}
+  </div>`;
+  modalRoot.addEventListener('click', (ev) => {
+    if (ev.target === modalRoot || ev.target.closest('[data-modal-close]')) closeModal();
+  });
+  modalRoot.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeModal(); });
   document.body.appendChild(modalRoot);
+  modalRoot.querySelector('[data-modal-close]')?.focus({ preventScroll: true });
   return modalRoot;
 }
 export function closeModal() {

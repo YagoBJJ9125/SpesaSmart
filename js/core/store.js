@@ -29,6 +29,7 @@ export const DEFAULT_SETTINGS = {
   extraKcalE: 0,
   extraSlotF: 'lunch',        // dove finiscono le kcal extra
   extraSlotE: 'snackPM',
+  prepNotifications: false,   // promemoria locali per scongelamento e preparazioni
 };
 
 function defaultHousehold() {
@@ -70,6 +71,8 @@ export function defaultState() {
     manualPurchases: [],                 // [{id, pid, week, packs, status}]
     freezer: {},                         // {pid: true|false} cosa tieni in congelatore
     thawDone: {},                        // {'day:slot:pid': ISO} scongelamenti già avviati
+    prepDone: {},                        // {'day:slot:person:kind': ISO} preparazioni completate
+    notificationLog: {},                 // deduplica notifiche locali già mostrate
     household: defaultHousehold(),
     ui: { view: 'dashboard', plannerDay: null, week: null, pantryTab: 'food' },
   };

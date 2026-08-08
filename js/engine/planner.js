@@ -77,6 +77,179 @@ export function mealNutrition(dayIdx, slot, person) {
   return recipeNutrition(r, slotScale(person, slot, base.kcal));
 }
 
+// Ingredienti che caratterizzano davvero un pranzo o una cena. Olio, spezie,
+// pane e contorni generici non bloccano la rotazione; proteine, legumi e verdure
+// riconoscibili invece non possono ricomparire nel pasto principale successivo
+// dello stesso giorno né il giorno seguente.
+const VARIETY_PROTEIN_IDS = new Set([
+  'chicken', 'turkey', 'tuna', 'mackerel', 'sardines', 'salmon',
+  'chickpeas', 'lentils', 'beans',
+]);
+const VARIETY_VEGETABLE_IDS = new Set(['peppers', 'eggplant', 'broccoli', 'cauliflower']);
+const MAIN_SLOTS = ['lunch', 'dinner'];
+
+export function mainMealIngredients(recipe) {
+  if (!recipe) return [];
+  return Object.entries(recipe.ingredients || {})
+    .filter(([pid, qty]) => pid === 'eggs' ? +qty >= 1
+      : VARIETY_PROTEIN_IDS.has(pid) ? +qty >= 50
+      : VARIETY_VEGETABLE_IDS.has(pid) && +qty >= 150)
+    .map(([pid]) => pid);
+}
+
+export function mealVarietyConflict(dayIdx, slot, person, recipeOrId, ignore = null) {
+  if (!MAIN_SLOTS.includes(slot)) return null;
+  const candidate = typeof recipeOrId === 'string' ? state.recipes[recipeOrId] : recipeOrId;
+  const main = new Set(mainMealIngredients(candidate));
+  if (!main.size) return null;
+
+  const contexts = [];
+  if (dayIdx > 0) for (const s of MAIN_SLOTS) contexts.push({ dayIdx: dayIdx - 1, slot: s });
+  for (const s of MAIN_SLOTS) {
+    if (s !== slot) contexts.push({ dayIdx, slot: s });
+  }
+  if (dayIdx < state.plan.length - 1) for (const s of MAIN_SLOTS) contexts.push({ dayIdx: dayIdx + 1, slot: s });
+  for (const ctx of contexts) {
+    if (ignore && ctx.dayIdx === ignore.dayIdx && ctx.slot === ignore.slot) continue;
+    const other = mealRecipe(ctx.dayIdx, ctx.slot, person);
+    const repeated = mainMealIngredients(other).filter(pid => main.has(pid));
+    if (!repeated.length) continue;
+    return {
+      dayIdx: ctx.dayIdx,
+      slot: ctx.slot,
+      recipe: other,
+      products: repeated.map(pid => product(pid)?.name || pid),
+    };
+  }
+  return null;
+}
+
+function varietyScore(person, fromDayIdx = 0) {
+  let score = 0;
+  const sets = state.plan.map((day, dayIdx) => MAIN_SLOTS.map(slot =>
+    new Set(mainMealIngredients(mealRecipe(dayIdx, slot, person)))));
+  const overlap = (a, b) => {
+    let n = 0;
+    for (const pid of a) if (b.has(pid)) n++;
+    return n;
+  };
+  for (let d = Math.max(0, fromDayIdx); d < sets.length; d++) {
+    score += overlap(sets[d][0], sets[d][1]);
+    if (d === 0) continue;
+    for (const prev of sets[d - 1]) for (const cur of sets[d]) score += overlap(prev, cur);
+  }
+  return score;
+}
+
+// Riordina solo pranzi e cene ancora da consumare. Non cambia ricette, quantità
+// o frequenze settimanali: sposta i piatti esistenti finché gli ingredienti
+// principali non si ripetono nello stesso giorno o in due giorni consecutivi.
+export function rebalanceMealVariety(fromDayIdx = todayDayIndex()) {
+  let swaps = 0;
+  for (const person of ['f', 'e']) {
+    const positions = [];
+    for (let dayIdx = Math.max(0, fromDayIdx); dayIdx < state.plan.length; dayIdx++) {
+      for (const slot of MAIN_SLOTS) {
+        if (isPending(dayIdx, slot, person)) positions.push({ dayIdx, slot });
+      }
+    }
+    let current = varietyScore(person, fromDayIdx);
+    for (let iteration = 0; current > 0 && iteration < 100; iteration++) {
+      let best = current;
+      let bestPair = null;
+      for (let i = 0; i < positions.length - 1; i++) {
+        const a = positions[i];
+        const mealA = state.plan[a.dayIdx].meals[a.slot][person];
+        for (let j = i + 1; j < positions.length; j++) {
+          const b = positions[j];
+          const mealB = state.plan[b.dayIdx].meals[b.slot][person];
+          if (mealA.recipe === mealB.recipe) continue;
+          const tmp = mealA.recipe; mealA.recipe = mealB.recipe; mealB.recipe = tmp;
+          const score = varietyScore(person, fromDayIdx);
+          const restore = mealA.recipe; mealA.recipe = mealB.recipe; mealB.recipe = restore;
+          if (score < best) { best = score; bestPair = [a, b]; }
+        }
+      }
+      if (!bestPair) break;
+      const [a, b] = bestPair;
+      const mealA = state.plan[a.dayIdx].meals[a.slot][person];
+      const mealB = state.plan[b.dayIdx].meals[b.slot][person];
+      const tmp = mealA.recipe; mealA.recipe = mealB.recipe; mealB.recipe = tmp;
+      current = best;
+      swaps++;
+    }
+
+    // Se la discesa diretta si ferma in un minimo locale, prova scambi temporanei
+    // (deterministici grazie al seed) e conserva sempre la combinazione migliore.
+    if (current > 0 && positions.length > 3) {
+      let seed = 0x5f3759df ^ (person === 'f' ? 0x13579bdf : 0x2468ace0) ^ fromDayIdx;
+      const random = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+        return (seed >>> 0) / 4294967296;
+      };
+      let annealScore = current;
+      let bestScore = current;
+      let bestRecipes = positions.map(p => state.plan[p.dayIdx].meals[p.slot][person].recipe);
+      const steps = 30000;
+      for (let step = 0; step < steps && bestScore > 0; step++) {
+        const i = Math.floor(random() * positions.length);
+        let j = Math.floor(random() * positions.length);
+        if (i === j) j = (j + 1) % positions.length;
+        const a = positions[i], b = positions[j];
+        const mealA = state.plan[a.dayIdx].meals[a.slot][person];
+        const mealB = state.plan[b.dayIdx].meals[b.slot][person];
+        if (mealA.recipe === mealB.recipe) continue;
+        const tmp = mealA.recipe; mealA.recipe = mealB.recipe; mealB.recipe = tmp;
+        const nextScore = varietyScore(person, fromDayIdx);
+        const temperature = 1.5 * (1 - step / steps) + 0.03;
+        const accept = nextScore <= annealScore || random() < Math.exp((annealScore - nextScore) / temperature);
+        if (accept) {
+          annealScore = nextScore;
+          if (nextScore < bestScore) {
+            bestScore = nextScore;
+            bestRecipes = positions.map(p => state.plan[p.dayIdx].meals[p.slot][person].recipe);
+          }
+        } else {
+          const restore = mealA.recipe; mealA.recipe = mealB.recipe; mealB.recipe = restore;
+        }
+      }
+      positions.forEach((p, i) => { state.plan[p.dayIdx].meals[p.slot][person].recipe = bestRecipes[i]; });
+      if (bestScore < current) swaps++;
+      current = bestScore;
+    }
+
+    // Ultima rete di sicurezza: se i conteggi del vecchio piano rendono
+    // impossibile risolvere tutto con soli scambi, sostituisce il minimo numero
+    // di pasti con una ricetta compatibile e poco usata dello stesso profilo.
+    for (let pass = 0; current > 0 && pass < 12; pass++) {
+      let changed = false;
+      const usage = {};
+      for (const day of state.plan) for (const slot of MAIN_SLOTS) {
+        const rid = day.meals[slot][person].recipe;
+        usage[rid] = (usage[rid] || 0) + 1;
+      }
+      for (const pos of positions) {
+        const currentRecipe = mealRecipe(pos.dayIdx, pos.slot, person);
+        if (!mealVarietyConflict(pos.dayIdx, pos.slot, person, currentRecipe)) continue;
+        const candidates = Object.entries(state.recipes)
+          .filter(([id, recipe]) => id !== state.plan[pos.dayIdx].meals[pos.slot][person].recipe
+            && recipe.cat === 'Pranzo/Cena' && recipe.profile === person
+            && !mealVarietyConflict(pos.dayIdx, pos.slot, person, recipe))
+          .sort((a, b) => (usage[a[0]] || 0) - (usage[b[0]] || 0) || a[1].name.localeCompare(b[1].name));
+        if (!candidates.length) continue;
+        state.plan[pos.dayIdx].meals[pos.slot][person].recipe = candidates[0][0];
+        usage[candidates[0][0]] = (usage[candidates[0][0]] || 0) + 1;
+        changed = true;
+        swaps++;
+      }
+      current = varietyScore(person, fromDayIdx);
+      if (!changed) break;
+    }
+  }
+  if (swaps) pruneCustomRecipes();
+  return { swaps, remaining: varietyScore('f', fromDayIdx) + varietyScore('e', fromDayIdx) };
+}
+
 // --- fabbisogno settimanale -------------------------------------------------
 // Ritorna il fabbisogno dei pasti ancora in gioco della settimana: esclude sia quelli
 // già consumati sia quelli saltati (mangiati fuori), che non toccano la dispensa.
@@ -387,6 +560,32 @@ export function swapMeals(dayA, slotA, personA, dayB, slotB, personB) {
   const a = state.plan[dayA].meals[slotA][personA];
   const b = state.plan[dayB].meals[slotB][personB];
   const t = a.recipe; a.recipe = b.recipe; b.recipe = t;
+}
+
+// Copia l'intero pasto fra i due profili creando una copia indipendente: dopo
+// la copia ciascuno può cambiare ingredienti e quantità senza modificare l'altro.
+export function copyMeal(dayIdx, slot, fromPerson, toPerson) {
+  if (fromPerson === toPerson) return null;
+  const source = mealRecipe(dayIdx, slot, fromPerson);
+  if (!source) return null;
+  const clean = {};
+  for (const [pid, qty] of Object.entries(source.ingredients || {})) {
+    if (product(pid) && +qty > 0) clean[pid] = Math.round(+qty);
+  }
+  if (!Object.keys(clean).length) return null;
+  const id = 'custom_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  state.recipes[id] = {
+    ...source,
+    name: source.nameOverride || source.name,
+    profile: toPerson,
+    ingredients: clean,
+    instructions: [...(source.instructionsOverride || source.instructions || [])],
+    tags: [...(source.tags || [])],
+    source: `Pasto copiato dal profilo ${fromPerson}`,
+    custom: true,
+  };
+  changeMealRecipe(dayIdx, slot, toPerson, id);
+  return id;
 }
 
 export function setMealRecipe(dayIdx, slot, person, recipeId) {

@@ -7,7 +7,7 @@ import {
   weekCoverage, swapMeals, setMealRecipe, consumeMeal, undoMeal, MEAL_SLOTS,
   dayName, weekStartISO, weekEndISO, startDateForWeekday, setPlanStart,
   skipMeal, unskipMeal, skipSummary, SKIP_REASONS, weekTotals, leftoverPlan,
-  setMealOutside, changeMealRecipe, saveCustomRecipe,
+  setMealOutside, changeMealRecipe, saveCustomRecipe, copyMeal, mealVarietyConflict,
 } from '../engine/planner.js';
 import { shelfLifeDays } from '../data/leftovers.js';
 import { energyCardHtml, openOutsideModal, outsideFieldsHtml, wireOutsideFields, readOutside } from './energy.js';
@@ -17,6 +17,13 @@ import { SLOT_LABELS } from '../data/plan.js';
 
 const SLOT_CAT = { breakfast: 'Colazione', snackAM: 'Spuntino', lunch: 'Pranzo/Cena', snackPM: 'Spuntino', dinner: 'Pranzo/Cena' };
 let openReasons = new Set();
+
+function varietyText(conflict, currentDay) {
+  if (!conflict) return '';
+  const where = conflict.dayIdx === currentDay ? 'in un altro pasto principale dello stesso giorno'
+    : conflict.dayIdx < currentDay ? 'nei pasti principali del giorno prima' : 'nei pasti principali del giorno successivo';
+  return `${conflict.products.join(', ')} già ${where}`;
+}
 
 function ensureUi() {
   if (!state.ui.week) state.ui.week = currentWeek();
@@ -77,6 +84,7 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
   const extraKcal = person === 'f' ? state.settings.extraKcalF : state.settings.extraKcalE;
   const extraSlot = person === 'f' ? state.settings.extraSlotF : state.settings.extraSlotE;
   const hasExtra = extraKcal > 0 && slot === extraSlot;
+  const varietyConflict = mealVarietyConflict(dayIdx, slot, person, r);
 
   return `
   <div class="meal-card ${person} ${done ? 'done' : ''} ${skipped ? 'skipped' : ''}" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">
@@ -99,6 +107,7 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
       return esc(m.name) + ' (manca ' + fmtQty(m.need - m.have, unit) + ')';
     }).join(' · ')}</div>` : ''}
 
+    ${varietyConflict ? `<div class="variety-warning">🔁 Rotazione da correggere: ${esc(varietyText(varietyConflict, dayIdx))}. Scegli un ingrediente principale diverso.</div>` : ''}
     <button class="reasons-toggle" data-action="toggleReasons" data-key="${rKey}">${showReasons ? '▾' : '▸'} Perché questo pasto?</button>
     ${showReasons ? `<ul class="reasons-list">${reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
 
@@ -111,7 +120,8 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
         </button>
         ${done ? '' : `
           <button class="btn small ghost" data-action="partialMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" title="Segna cosa è avanzato">🥗 Con avanzi</button>
-          <button class="btn small ghost" data-action="skipMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">🚫 Salto</button>`}`}
+          <button class="btn small ghost" data-action="skipMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">🚫 Salto</button>
+          <button class="btn small ghost" data-action="copyMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" data-from="${person === 'f' ? 'e' : 'f'}">⧉ Copia da ${esc(person === 'f' ? state.settings.profileE : state.settings.profileF)}</button>`}`}
     </div>
     ${done && state.mealConsumption[key]?.left ? `<div class="left-note">🥗 Avanzato: ${Object.entries(state.mealConsumption[key].left).map(([pid, q]) => {
       const p = state.products.find(x => x.id === pid);
@@ -127,7 +137,10 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
            un pulsante che non funzionava. Qui ogni scelta è un cambio reale. -->
       <select data-change="changeRecipe" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">
         ${recipeOpts.some(([id]) => id === curRecipeId) ? '' : `<option value="${esc(curRecipeId)}" selected>${esc(r.nameOverride || r.name)} (attuale)</option>`}
-        ${recipeOpts.map(([id, rr]) => `<option value="${id}" ${id === curRecipeId ? 'selected' : ''}>${esc(rr.name)}${id === curRecipeId ? ' (attuale)' : ''}</option>`).join('')}
+        ${recipeOpts.map(([id, rr]) => {
+          const conflict = id === curRecipeId ? null : mealVarietyConflict(dayIdx, slot, person, rr);
+          return `<option value="${id}" ${id === curRecipeId ? 'selected' : ''} ${conflict ? 'disabled' : ''}>${esc(rr.name)}${id === curRecipeId ? ' (attuale)' : conflict ? ` — evita: ${esc(conflict.products.join(', '))} già usato` : ''}</option>`;
+        }).join('')}
       </select>
       <button class="sub-link" data-action="editRecipe" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">✎ Personalizza ingredienti e quantità</button>
       <label class="swap-label">Sposta un pasto da un altro giorno</label>
@@ -376,6 +389,12 @@ function wire(container) {
     changeRecipe: (ds, el) => {
       const day = +ds.day, slot = ds.slot, person = ds.person;
       if (!el.value || el.value === state.plan[day].meals[slot][person].recipe) return;
+      const conflict = mealVarietyConflict(day, slot, person, el.value);
+      if (conflict) {
+        toast(`Rotazione protetta: ${esc(varietyText(conflict, day))}. Scegli un piatto diverso.`, 'warn');
+        renderPlanner(container);
+        return;
+      }
       const wasConsumed = isConsumed(day, slot, person);
       changeMealRecipe(day, slot, person, el.value);
       save();
@@ -385,6 +404,28 @@ function wire(container) {
       renderPlanner(container);
     },
     editRecipe: (ds) => openRecipeEditor(+ds.day, ds.slot, ds.person, container),
+    copyMeal: async (ds) => {
+      const day = +ds.day, slot = ds.slot, to = ds.person, from = ds.from;
+      const source = mealRecipe(day, slot, from);
+      if (!source) return;
+      const conflict = mealVarietyConflict(day, slot, to, source);
+      if (conflict) {
+        toast(`Copia bloccata dalla rotazione: ${esc(varietyText(conflict, day))}.`, 'warn');
+        return;
+      }
+      const fromName = from === 'f' ? state.settings.profileF : state.settings.profileE;
+      const toName = to === 'f' ? state.settings.profileF : state.settings.profileE;
+      const ok = await confirmModal({
+        title: `Copia pasto da ${fromName}`,
+        body: `Sostituire il pasto di <b>${esc(toName)}</b> con <b>${esc(source.nameOverride || source.name)}</b>? Ingredienti e quantità saranno copiati, ma poi resteranno modificabili separatamente.`,
+        okLabel: 'Copia il pasto',
+      });
+      if (!ok) return;
+      const id = copyMeal(day, slot, from, to);
+      save();
+      toast(id ? `Pasto copiato da ${esc(fromName)} a ${esc(toName)}: calorie, spesa e dispensa aggiornate.` : 'Copia non riuscita.', id ? 'ok' : 'warn');
+      renderPlanner(container);
+    },
     editOutside: async (ds) => {
       const res = await openOutsideModal(+ds.day, ds.slot, ds.person);
       if (res === undefined) return;
@@ -398,6 +439,16 @@ function wire(container) {
       const [d2, slot2] = el.value.split(':');
       const day1 = +ds.day, slot1 = ds.slot, person = ds.person;
       const day2 = +d2;
+      const recipe1 = mealRecipe(day1, slot1, person);
+      const recipe2 = mealRecipe(day2, slot2, person);
+      const conflict1 = mealVarietyConflict(day1, slot1, person, recipe2, { dayIdx: day2, slot: slot2 });
+      const conflict2 = mealVarietyConflict(day2, slot2, person, recipe1, { dayIdx: day1, slot: slot1 });
+      if (conflict1 || conflict2) {
+        const conflict = conflict1 || conflict2;
+        toast(`Scambio bloccato dalla rotazione: ${esc(conflict.products.join(', '))} si ripeterebbe in due giorni consecutivi.`, 'warn');
+        renderPlanner(container);
+        return;
+      }
       if (isConsumed(day1, slot1, person) || isConsumed(day2, slot2, person)) {
         const ok = await confirmModal({ title: 'Pasto già consumato', body: 'Uno dei due pasti risulta già segnato come consumato. Scambiarli comunque può disallineare la dispensa. Continuare?', okLabel: 'Scambia comunque', danger: true });
         if (!ok) { renderPlanner(container); return; }
@@ -587,19 +638,46 @@ function showLeftoverReport(left, dayIdx, slot, person) {
 function openRecipeEditor(dayIdx, slot, person, container) {
   const base = mealRecipe(dayIdx, slot, person);
   if (!base) return;
+  const foodProducts = state.products.filter(p => p.kind !== 'household');
+  const categories = [...new Set(foodProducts.map(p => p.category))].sort((a, b) => a.localeCompare(b));
+  const recommendedQty = (p) => {
+    if (!p) return 10;
+    if (p.unit === 'pz') return 1;
+    if (p.category === 'Frutta secca') return 30;
+    if (p.category === 'Frutta') return 150;
+    if (p.category === 'Verdura') return 100;
+    if (/carne|pesce|proteine/i.test(p.category)) return 120;
+    return p.unit === 'ml' ? 100 : 50;
+  };
+  const qtyStep = (p) => p?.unit === 'pz' ? 1 : (p?.category === 'Frutta secca' ? 5 : 10);
+  const qtyOptions = (p, current) => {
+    const step = qtyStep(p), rec = recommendedQty(p);
+    return [...new Set([step, Math.max(step, Math.round(rec / 2 / step) * step), rec, Math.round(rec * 1.5 / step) * step, rec * 2, current])]
+      .filter(q => q > 0).sort((a, b) => a - b);
+  };
   const draft = {
     name: base.nameOverride || base.name,
     time: base.time || 15,
     ing: { ...base.ingredients },
+    query: '', category: 'all', addPid: '', addQty: 30,
   };
   const scale = mealKcal(dayIdx, slot, person) / (recipeNutrition(base, 1).kcal || 1);
   const who = person === 'f' ? state.settings.profileF : state.settings.profileE;
 
   const body = () => {
     const nut = recipeNutrition({ ingredients: draft.ing }, 1);
-    const options = state.products
-      .filter(p => p.kind !== 'household' && !draft.ing[p.id])
+    const query = draft.query.trim().toLocaleLowerCase('it');
+    const options = foodProducts
+      .filter(p => !draft.ing[p.id])
+      .filter(p => draft.category === 'all' || p.category === draft.category)
+      .filter(p => !query || `${p.name} ${p.category}`.toLocaleLowerCase('it').includes(query))
       .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+    if (!options.some(p => p.id === draft.addPid)) {
+      draft.addPid = options[0]?.id || '';
+      if (draft.addPid) draft.addQty = recommendedQty(options[0]);
+    }
+    const addProduct = foodProducts.find(p => p.id === draft.addPid);
+    const addAfter = addProduct ? Math.max(0, (state.pantry[addProduct.id] || 0) - Math.round(draft.addQty * scale)) : 0;
     return `
       <h3>✎ Personalizza il pasto</h3>
       <div class="modal-body">
@@ -612,25 +690,49 @@ function openRecipeEditor(dayIdx, slot, person, container) {
           ${Object.entries(draft.ing).map(([pid, q]) => {
             const p = state.products.find(x => x.id === pid);
             const hint = pieceLabel(pid, q);
+            const served = Math.round(q * scale);
+            const available = state.pantry[pid] || 0;
+            const after = Math.max(0, available - served);
+            const step = qtyStep(p);
             return `
             <div class="ed-row">
               <div style="flex:1 1 130px;min-width:0">
                 <div style="font-weight:800;font-size:.84rem">${esc(p?.name || pid)}</div>
-                <div class="faint">${hint ? esc(hint) : ''}${scale > 1.01 ? ` · in tavola ${fmtQty(Math.round(q * scale), p?.unit || '')}` : ''}</div>
+                <div class="faint">${hint ? esc(hint) : ''}${scale > 1.01 ? ` · in tavola ${fmtQty(served, p?.unit || '')}` : ''}</div>
+                <div class="stock-preview ${after < served ? 'low' : ''}">Dispensa: <strong>${fmtQty(available, p?.unit || '')}</strong> → dopo il pasto <strong>${fmtQty(after, p?.unit || '')}</strong></div>
               </div>
-              <div class="input-suffix" style="max-width:120px">
-                <input type="number" min="0" step="10" value="${q}" data-ing="${pid}"><span>${esc(p?.unit || '')}</span>
+              <div class="qty-stepper" style="max-width:190px">
+                <button class="btn icon ghost" type="button" data-adjust="${pid}" data-delta="-${step}" aria-label="Riduci">−</button>
+                <div class="input-suffix">
+                  <input type="number" min="0" step="${step}" value="${q}" data-ing="${pid}"><span>${esc(p?.unit || '')}</span>
+                </div>
+                <button class="btn icon secondary" type="button" data-adjust="${pid}" data-delta="${step}" aria-label="Aumenta">+</button>
               </div>
               <button class="btn icon ghost" data-del="${pid}" title="Togli">✕</button>
             </div>`;
           }).join('') || '<div class="faint">Nessun ingrediente: aggiungine almeno uno.</div>'}
         </div>
+        <hr class="sep">
+        <div class="ingredient-toolbar">
+          <div class="field"><label>Cerca alimento</label><input id="edSearch" type="search" placeholder="es. mandorle, pollo, verdura…" value="${esc(draft.query)}"></div>
+          <div class="field"><label>Categoria</label><select id="edCategory">
+            <option value="all">Tutte le categorie</option>
+            ${categories.map(c => `<option value="${esc(c)}" ${c === draft.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+          </select></div>
+        </div>
         <div class="add-product-form" style="margin-top:10px">
           <div class="field"><label>Aggiungi ingrediente</label>
-            <select id="edAdd">${options.map(p => `<option value="${p.id}">${esc(p.category)} · ${esc(p.name)}</option>`).join('')}</select>
+            <select id="edAdd">${options.length ? options.map(p => `<option value="${p.id}" ${p.id === draft.addPid ? 'selected' : ''}>${esc(p.category)} · ${esc(p.name)}</option>`).join('') : '<option value="">Nessun risultato</option>'}</select>
           </div>
-          <div class="field" style="max-width:110px"><label>Quantità</label><input id="edQty" type="number" min="1" step="10" value="100"></div>
-          <button class="btn secondary" data-add="1">+</button>
+          <div class="field" style="min-width:155px"><label>Quantità</label>
+            <div class="qty-stepper">
+              <button class="btn icon ghost" type="button" data-add-adjust="-${qtyStep(addProduct)}">−</button>
+              <select id="edQty">${qtyOptions(addProduct, draft.addQty).map(q => `<option value="${q}" ${q === draft.addQty ? 'selected' : ''}>${fmtQty(q, addProduct?.unit || '')}</option>`).join('')}</select>
+              <button class="btn icon secondary" type="button" data-add-adjust="${qtyStep(addProduct)}">+</button>
+            </div>
+            ${addProduct ? `<div class="stock-preview ${addAfter < draft.addQty ? 'low' : ''}">Dispensa: <strong>${fmtQty(state.pantry[addProduct.id] || 0, addProduct.unit)}</strong> → dopo <strong>${fmtQty(addAfter, addProduct.unit)}</strong></div>` : ''}
+          </div>
+          <button class="btn secondary" data-add="1" ${addProduct ? '' : 'disabled'}>Aggiungi</button>
         </div>
         <div class="ed-summary">
           Porzione base: <b>${Math.round(nut.kcal)} kcal</b> · ${Math.round(nut.protein)} g proteine · ${eur(nut.cost)}
@@ -645,36 +747,84 @@ function openRecipeEditor(dayIdx, slot, person, container) {
   };
 
   const m = openModal(body());
-  const rerender = () => {
+  const syncControls = () => {
     const name = m.querySelector('#recName')?.value;
     if (name !== undefined) draft.name = name;
-    m.querySelector('.modal').innerHTML = body();
+    const query = m.querySelector('#edSearch')?.value;
+    if (query !== undefined) draft.query = query;
+    const category = m.querySelector('#edCategory')?.value;
+    if (category) draft.category = category;
+    const addPid = m.querySelector('#edAdd')?.value;
+    if (addPid) draft.addPid = addPid;
+    const addQty = +m.querySelector('#edQty')?.value;
+    if (addQty > 0) draft.addQty = addQty;
+  };
+  const rerender = () => {
+    syncControls();
+    m.querySelector('.modal').innerHTML = `<button class="modal-close" type="button" data-modal-close aria-label="Chiudi">×</button>${body()}`;
   };
 
+  m.addEventListener('input', (ev) => {
+    if (ev.target.id !== 'edSearch') return;
+    draft.query = ev.target.value;
+    rerender();
+    const next = m.querySelector('#edSearch');
+    next?.focus();
+    next?.setSelectionRange(draft.query.length, draft.query.length);
+  });
   m.addEventListener('change', (ev) => {
     const ing = ev.target.closest('[data-ing]');
     if (ing) {
       const v = Math.max(0, Math.round(+ing.value || 0));
       if (v <= 0) delete draft.ing[ing.dataset.ing]; else draft.ing[ing.dataset.ing] = v;
       rerender();
+      return;
     }
+    if (['edCategory', 'edAdd', 'edQty'].includes(ev.target.id)) rerender();
   });
 
   m.addEventListener('click', (ev) => {
     const del = ev.target.closest('[data-del]');
     if (del) { delete draft.ing[del.dataset.del]; rerender(); return; }
+    const adjust = ev.target.closest('[data-adjust]');
+    if (adjust) {
+      const pid = adjust.dataset.adjust;
+      const qty = Math.max(0, Math.round((draft.ing[pid] || 0) + +adjust.dataset.delta));
+      if (qty) draft.ing[pid] = qty; else delete draft.ing[pid];
+      rerender(); return;
+    }
+    const addAdjust = ev.target.closest('[data-add-adjust]');
+    if (addAdjust) {
+      syncControls();
+      draft.addQty = Math.max(1, Math.round(draft.addQty + +addAdjust.dataset.addAdjust));
+      rerender(); return;
+    }
     if (ev.target.closest('[data-add]')) {
-      const pid = m.querySelector('#edAdd')?.value;
-      const qty = Math.max(1, Math.round(+m.querySelector('#edQty')?.value || 0));
-      if (pid) { draft.ing[pid] = (draft.ing[pid] || 0) + qty; rerender(); }
+      syncControls();
+      const pid = draft.addPid;
+      const qty = Math.max(1, Math.round(draft.addQty || 0));
+      if (pid) {
+        const added = state.products.find(p => p.id === pid);
+        if (draft.name === (base.nameOverride || base.name) && added) {
+          draft.name = `${draft.name} + ${added.name}`;
+          const nameInput = m.querySelector('#recName');
+          if (nameInput) nameInput.value = draft.name;
+        }
+        draft.ing[pid] = (draft.ing[pid] || 0) + qty;
+        rerender();
+      }
       return;
     }
     const b = ev.target.closest('[data-x]');
     if (!b) return;
     if (b.dataset.x === 'cancel') { closeModal(); return; }
-    const name = m.querySelector('#recName')?.value;
-    if (name !== undefined) draft.name = name;
+    syncControls();
     if (!Object.keys(draft.ing).length) { toast('Aggiungi almeno un ingrediente.', 'warn'); return; }
+    const conflict = mealVarietyConflict(dayIdx, slot, person, { ingredients: draft.ing });
+    if (conflict) {
+      toast(`Rotazione protetta: ${esc(varietyText(conflict, dayIdx))}. Modifica l'ingrediente principale.`, 'warn');
+      return;
+    }
     closeModal();
     const id = saveCustomRecipe(dayIdx, slot, person, {
       name: draft.name, ingredients: draft.ing, cat: base.cat, time: draft.time,
