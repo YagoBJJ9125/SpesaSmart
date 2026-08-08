@@ -2,11 +2,18 @@
 import { state, save, product } from '../core/store.js';
 import { esc, fmtQty, fmtDayMonth, onAction, toast } from '../core/dom.js';
 import { SLOT_LABELS } from '../data/plan.js';
-import { todayDayIndex, consumeMeal, undoMeal, skipMeal, unskipMeal, setMealOutside, mealIngredients, dayName, isoForDay, currentWeek, shoppingTrip, activeLeftovers, closeLeftover } from '../engine/planner.js';
+import { todayDayIndex, consumeMeal, undoMeal, skipMeal, unskipMeal, setMealOutside, mealIngredients, mealTiming, mealAvailability, dayName, isoForDay, currentWeek, shoppingTrip, activeLeftovers, closeLeftover } from '../engine/planner.js';
 import { prepAgenda, todayAgenda, markPrepDone, undoPrepDone } from '../engine/prep.js';
 import { thawAgenda, markThawDone, undoThawDone, isFrozen } from '../engine/freezer.js';
 import { pieceLabel } from '../data/portions.js';
 import { energyCardHtml, openOutsideModal } from './energy.js';
+
+function actionError(result) {
+  if (result?.code === 'stock' && result.missing?.length) {
+    return `Conferma bloccata: ${result.missing.map(m => `mancano <b>${fmtQty(m.missing, m.unit)} di ${esc(m.name)}</b>`).join(' · ')}. Registra prima la spesa o correggi la dispensa.`;
+  }
+  return esc(result?.reason || 'Operazione non riuscita.');
+}
 
 // Ingredienti di un pasto con equivalenza in pezzi, così non serve pesare tutto.
 function ingredientChips(dayIdx, slot, person) {
@@ -165,7 +172,11 @@ export function renderPrep(container) {
         <h3 style="margin:0">📋 Agenda di oggi — ${esc(dayName(d))}</h3>
         <button class="sub-link" data-action="toggleIngredients">${openIng ? '▾ nascondi ingredienti' : '▸ mostra ingredienti'}</button>
       </div>
-      ${agenda.map(a => `
+      ${agenda.map(a => {
+        const timing = mealTiming(d, a.slot);
+        const availability = mealAvailability(d, a.slot, a.person);
+        const canFinalize = timing.allowed && availability.ok;
+        return `
         <div class="agenda-item ${a.skipped ? 'skipped' : ''}">
           <div class="agenda-time">${esc(a.slotLabel)}</div>
           <div style="flex:1;min-width:0">
@@ -175,18 +186,21 @@ export function renderPrep(container) {
                 ${a.skipped ? `
                   <button class="btn small ghost" data-action="unskip" data-slot="${a.slot}" data-person="${a.person}">↺ Rimetti</button>`
                 : `
-                  <button class="btn small ${a.done ? 'ghost' : (a.person === 'f' ? 'fed' : 'ema')}" data-action="${a.done ? 'undo' : 'consume'}" data-slot="${a.slot}" data-person="${a.person}">
+                  <button class="btn small ${a.done ? 'ghost' : (a.person === 'f' ? 'fed' : 'ema')}" data-action="${a.done ? 'undo' : 'consume'}" data-slot="${a.slot}" data-person="${a.person}" ${!a.done && !canFinalize ? `disabled title="${esc(timing.allowed ? 'Scorte insufficienti' : timing.reason)}"` : ''}>
                     ${a.done ? '↺ Annulla' : '✓ Fatto'}
                   </button>
-                  ${a.done ? '' : `<button class="btn small ghost" data-action="skip" data-slot="${a.slot}" data-person="${a.person}" title="Non lo mangio a casa">🚫</button>`}`}
+                  ${a.done ? '' : `<button class="btn small ghost" data-action="skip" data-slot="${a.slot}" data-person="${a.person}" title="${esc(timing.allowed ? 'Non lo mangio a casa' : timing.reason)}" ${!timing.allowed ? 'disabled' : ''}>🚫</button>`}`}
               </div>
             </div>
             <div style="font-weight:800;font-size:.9rem;margin-top:3px">${esc(a.recipe.name)}</div>
             ${a.skipped ? '<div class="faint">🚫 Saltato: gli ingredienti restano in dispensa.</div>' : ''}
             ${!a.skipped && a.missing.length ? `<div class="faint" style="color:var(--warn)">⚠ Mancano: ${a.missing.map(m => esc(m.name)).join(', ')}</div>` : ''}
+            ${!a.done && !a.skipped && !timing.allowed ? `<div class="faint">🕒 ${esc(timing.reason)}</div>` : ''}
+            ${!a.done && !a.skipped && timing.allowed && !availability.ok ? `<div class="faint" style="color:var(--warn)">🧮 Non confermabile: ${availability.missing.map(m => `${esc(m.name)} ${fmtQty(m.have, m.unit)}/${fmtQty(m.need, m.unit)}`).join(' · ')}</div>` : ''}
             ${openIng && !a.done && !a.skipped ? ingredientChips(d, a.slot, a.person) : ''}
           </div>
-        </div>`).join('') || '<div class="empty-state">Nessun pasto pianificato per oggi.</div>'}
+        </div>`;
+      }).join('') || '<div class="empty-state">Nessun pasto pianificato per oggi.</div>'}
     </div>
 
     <div class="card" style="margin-top:12px">
@@ -202,14 +216,27 @@ export function renderPrep(container) {
   container.querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => window.SpesaSmart.goTo(b.dataset.goto)));
 
   onAction(container, {
-    consume: (ds) => { consumeMeal(d, ds.slot, ds.person); save(); toast('Segnato come consumato.', 'ok'); renderPrep(container); },
-    undo: (ds) => { undoMeal(d, ds.slot, ds.person); save(); renderPrep(container); },
+    consume: (ds) => {
+      const result = consumeMeal(d, ds.slot, ds.person);
+      if (!result.ok) { toast(actionError(result), 'warn', true); renderPrep(container); return; }
+      save(); toast(result.repair?.changes?.length ? `Segnato come consumato. Aggiornati ${result.repair.changes.length} pasti successivi.` : 'Segnato come consumato.', 'ok'); renderPrep(container);
+    },
+    undo: (ds) => {
+      const result = undoMeal(d, ds.slot, ds.person);
+      if (!result.ok) { toast(actionError(result), 'warn'); return; }
+      save(); renderPrep(container);
+    },
     skip: (ds) => {
-      skipMeal(d, ds.slot, ds.person, 'fuori');
+      const result = skipMeal(d, ds.slot, ds.person, 'fuori');
+      if (!result.ok) { toast(actionError(result), 'warn', true); renderPrep(container); return; }
       save(); toast('Pasto saltato: gli ingredienti restano in dispensa e la spesa si aggiorna.', 'ok');
       renderPrep(container);
     },
-    unskip: (ds) => { unskipMeal(d, ds.slot, ds.person); save(); toast('Pasto rimesso in programma.', 'ok'); renderPrep(container); },
+    unskip: (ds) => {
+      const result = unskipMeal(d, ds.slot, ds.person);
+      if (!result.ok) { toast(actionError(result), 'warn'); return; }
+      save(); toast('Pasto rimesso in programma.', 'ok'); renderPrep(container);
+    },
     editOutside: async (ds) => {
       const res = await openOutsideModal(+ds.day, ds.slot, ds.person);
       if (res === undefined) return;

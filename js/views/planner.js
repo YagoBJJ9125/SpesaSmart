@@ -4,10 +4,11 @@ import { esc, eur, fmtQty, onAction, openModal, closeModal, confirmModal, toast,
 import { pieceLabel } from '../data/portions.js';
 import {
   currentWeek, todayDayIndex, isoForDay, mealRecipe, mealIngredients, mealKcal, mealNutrition,
-  weekCoverage, swapMeals, setMealRecipe, consumeMeal, undoMeal, MEAL_SLOTS,
-  dayName, weekStartISO, weekEndISO, startDateForWeekday, setPlanStart,
+  weekCoverage, swapMeals, consumeMeal, undoMeal, MEAL_SLOTS,
+  dayName, weekStartISO, weekEndISO, startDateForWeekday, configurePlan, cycleWeekForOperational, hasMealHistory,
   skipMeal, unskipMeal, skipSummary, SKIP_REASONS, weekTotals, leftoverPlan,
   setMealOutside, changeMealRecipe, saveCustomRecipe, copyMeal, mealVarietyConflict,
+  mealTiming, mealAvailability, invalidateShoppingPlan,
 } from '../engine/planner.js';
 import { shelfLifeDays } from '../data/leftovers.js';
 import { energyCardHtml, openOutsideModal, outsideFieldsHtml, wireOutsideFields, readOutside } from './energy.js';
@@ -23,6 +24,18 @@ function varietyText(conflict, currentDay) {
   const where = conflict.dayIdx === currentDay ? 'in un altro pasto principale dello stesso giorno'
     : conflict.dayIdx < currentDay ? 'nei pasti principali del giorno prima' : 'nei pasti principali del giorno successivo';
   return `${conflict.products.join(', ')} già ${where}`;
+}
+
+function actionError(result) {
+  if (result?.code === 'stock' && result.missing?.length) {
+    return `Impossibile confermare: in dispensa ${result.missing.map(m => `mancano <b>${fmtQty(m.missing, m.unit)} di ${esc(m.name)}</b>`).join(' · ')}. Registra prima la spesa o correggi la dispensa.`;
+  }
+  return esc(result?.reason || 'Operazione non riuscita.');
+}
+
+function repairText(repair) {
+  const n = repair?.changes?.length || 0;
+  return n ? ` Il piano successivo è stato aggiornato (${n} ${n === 1 ? 'pasto' : 'pasti'}).` : '';
 }
 
 function ensureUi() {
@@ -85,6 +98,9 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
   const extraSlot = person === 'f' ? state.settings.extraSlotF : state.settings.extraSlotE;
   const hasExtra = extraKcal > 0 && slot === extraSlot;
   const varietyConflict = mealVarietyConflict(dayIdx, slot, person, r);
+  const timing = mealTiming(dayIdx, slot);
+  const availability = mealAvailability(dayIdx, slot, person);
+  const canFinalize = timing.allowed && availability.ok;
 
   return `
   <div class="meal-card ${person} ${done ? 'done' : ''} ${skipped ? 'skipped' : ''}" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">
@@ -108,6 +124,8 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
     }).join(' · ')}</div>` : ''}
 
     ${varietyConflict ? `<div class="variety-warning">🔁 Rotazione da correggere: ${esc(varietyText(varietyConflict, dayIdx))}. Scegli un ingrediente principale diverso.</div>` : ''}
+    ${!done && !skipped && !timing.allowed ? `<div class="notice info" style="margin:7px 0 0"><div>🕒 ${esc(timing.reason)}</div></div>` : ''}
+    ${!done && !skipped && timing.allowed && !availability.ok ? `<div class="notice warn" style="margin:7px 0 0"><div>🧮 Conferma bloccata: ${availability.missing.map(m => `${esc(m.name)} — disponibili ${fmtQty(m.have, m.unit)}, servono ${fmtQty(m.need, m.unit)}`).join(' · ')}.</div></div>` : ''}
     <button class="reasons-toggle" data-action="toggleReasons" data-key="${rKey}">${showReasons ? '▾' : '▸'} Perché questo pasto?</button>
     ${showReasons ? `<ul class="reasons-list">${reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
 
@@ -115,12 +133,12 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
       ${skipped ? `
         <button class="btn small ghost" data-action="unskipMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">↺ Rimetti in programma</button>`
       : `
-        <button class="btn small ${done ? 'ghost' : person}" data-action="${done ? 'undoMeal' : 'consumeMeal'}" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">
+        <button class="btn small ${done ? 'ghost' : person}" data-action="${done ? 'undoMeal' : 'consumeMeal'}" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" ${!done && !canFinalize ? `disabled title="${esc(timing.allowed ? 'Scorte insufficienti' : timing.reason)}"` : ''}>
           ${done ? '↺ Annulla consumo' : '✓ Consumato'}
         </button>
         ${done ? '' : `
-          <button class="btn small ghost" data-action="partialMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" title="Segna cosa è avanzato">🥗 Con avanzi</button>
-          <button class="btn small ghost" data-action="skipMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">🚫 Salto</button>
+          <button class="btn small ghost" data-action="partialMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" title="Segna cosa è avanzato" ${!timing.allowed ? 'disabled' : ''}>🥗 Con avanzi</button>
+          <button class="btn small ghost" data-action="skipMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" ${!timing.allowed ? `disabled title="${esc(timing.reason)}"` : ''}>🚫 Salto</button>
           <button class="btn small ghost" data-action="copyMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" data-from="${person === 'f' ? 'e' : 'f'}">⧉ Copia da ${esc(person === 'f' ? state.settings.profileE : state.settings.profileF)}</button>`}`}
     </div>
     ${done && state.mealConsumption[key]?.left ? `<div class="left-note">🥗 Avanzato: ${Object.entries(state.mealConsumption[key].left).map(([pid, q]) => {
@@ -280,34 +298,44 @@ export function renderPlanner(container) {
   const today = todayDayIndex();
 
   const startISO = state.settings.planStartDate;
+  const cycleStartWeek = state.settings.planCycleStartWeek || 1;
+  const setupLocked = hasMealHistory();
 
   container.innerHTML = `
     <div class="section-title"><h2>📅 Piano ricettario</h2></div>
 
     <div class="card tight start-card">
-      <h3 style="margin-bottom:6px">🗓 Da quando parte la settimana</h3>
+      <h3 style="margin-bottom:6px">🗓 Inizio del piano</h3>
       <div class="muted" style="font-size:.8rem;margin-bottom:10px">
-        La settimana 1 comincia il giorno che scegli qui: se fai la spesa di venerdì, imposta venerdì e tutto il piano (spesa, dispensa, copertura) si allinea da solo.
+        Scegli insieme la data reale del giorno 1 e la settimana del menu da cui partire. La dispensa e la spesa già registrata restano la fonte delle quantità disponibili.
       </div>
       <div class="weekday-picker">
-        ${[1, 2, 3, 4, 5, 6, 0].map(i => `<button class="pill ${weekdayIndex(startISO) === i ? 'active' : ''}" data-action="setStartWeekday" data-wd="${i}">${esc(WEEKDAY_NAMES[i].slice(0, 3))}</button>`).join('')}
+        ${[1, 2, 3, 4, 5, 6, 0].map(i => `<button class="pill ${weekdayIndex(startISO) === i ? 'active' : ''}" data-action="setStartWeekday" data-wd="${i}" ${setupLocked ? 'disabled' : ''}>${esc(WEEKDAY_NAMES[i].slice(0, 3))}</button>`).join('')}
       </div>
       <div class="start-row">
         <div class="field" style="flex:1;min-width:170px">
           <label>Primo giorno del piano</label>
-          <input type="date" value="${startISO}" data-change="setStartDate">
+          <input id="planStartDate" type="date" min="${addDays(todayISO(), -27)}" max="${todayISO()}" value="${startISO}" ${setupLocked ? 'disabled' : ''}>
         </div>
-        <button class="btn secondary small" data-action="startToday">Fai partire da oggi</button>
+        <div class="field" style="flex:1;min-width:150px">
+          <label>Settimana del menu</label>
+          <select id="planCycleWeek" ${setupLocked ? 'disabled' : ''}>
+            ${[1, 2, 3, 4].map(w => `<option value="${w}" ${w === cycleStartWeek ? 'selected' : ''}>Settimana ${w}</option>`).join('')}
+          </select>
+        </div>
+        <button class="btn secondary small" data-action="startToday" ${setupLocked ? 'disabled' : ''}>Oggi</button>
+        <button class="btn small" data-action="applyPlanSetup" ${setupLocked ? 'disabled' : ''}>Conferma inizio</button>
       </div>
       <div class="faint" style="margin-top:8px">
-        Inizio: <b>${esc(fmtDateShort(startISO))}</b> · oggi è <b>${esc(fmtDateShort(todayISO()))}</b>, giorno ${today + 1} del piano (settimana ${Math.floor(today / 7) + 1}).
+        Inizio: <b>${esc(fmtDateShort(startISO))}</b> · menu dalla <b>settimana ${cycleStartWeek}</b> · oggi è il giorno ${today + 1} del piano (settimana operativa ${Math.floor(today / 7) + 1}).
       </div>
+      ${setupLocked ? '<div class="notice info" style="margin-top:9px"><div>🔒 Data e settimana sono fissate perché esistono pasti già registrati. Questo impedisce di spostare lo storico su date sbagliate.</div></div>' : '<div class="faint" style="margin-top:7px">La configurazione diventa fissa dopo la prima conferma o il primo pasto saltato.</div>'}
     </div>
 
     <div class="pill-select" style="margin:12px 0 10px">
       ${[1, 2, 3, 4].map(w => `
         <button class="pill ${w === week ? 'active' : ''}" data-action="setWeek" data-week="${w}">
-          Settimana ${w}
+          Settimana ${w} <span class="faint">· menu ${cycleWeekForOperational(w)}</span>
           <span class="sub">${esc(fmtDayMonth(weekStartISO(w)))} – ${esc(fmtDayMonth(weekEndISO(w)))}</span>
         </button>`).join('')}
     </div>
@@ -349,42 +377,63 @@ export function renderPlanner(container) {
   wire(container);
 }
 
-// Sposta l'inizio del piano e riporta la vista sul giorno di oggi.
-function applyStart(container, iso, msg) {
-  if (!setPlanStart(iso)) { toast('Data non valida.', 'warn'); return; }
+// Applica data e settimana in un'unica operazione, così non esiste uno stato
+// intermedio in cui calendario, menu e spesa indicano settimane diverse.
+function applyPlanSetup(container) {
+  const iso = container.querySelector('#planStartDate')?.value;
+  const cycleWeek = +(container.querySelector('#planCycleWeek')?.value || 0);
+  const result = configurePlan(iso, cycleWeek);
+  if (!result.ok) { toast(actionError(result), 'warn', true); return; }
   state.ui.plannerDay = todayDayIndex();
   state.ui.week = currentWeek();
   save();
-  toast(msg, 'ok');
+  const shoppingNote = result.shoppingWeeks?.length
+    ? ' La spesa già fatta resta in dispensa; la checklist è stata riaperta solo per eventuali mancanze.' : '';
+  toast(`Piano avviato da ${esc(fmtDateShort(iso))}, settimana menu ${cycleWeek}.${repairText(result.repair)}${shoppingNote}`, 'ok');
   renderPlanner(container);
 }
 
 function wire(container) {
   onAction(container, {
-    setStartDate: (ds, el) => applyStart(container, el.value, `Piano spostato a ${fmtDateShort(el.value)}.`),
     setStartWeekday: (ds) => {
       const iso = startDateForWeekday(+ds.wd);
-      applyStart(container, iso, `La settimana ora parte di ${weekdayName(iso).toLowerCase()} (${fmtDateShort(iso)}).`);
+      const input = container.querySelector('#planStartDate');
+      if (input) input.value = iso;
+      container.querySelectorAll('.weekday-picker .pill').forEach(b => b.classList.toggle('active', +b.dataset.wd === +ds.wd));
     },
-    startToday: () => applyStart(container, todayISO(), 'Il piano parte da oggi.'),
+    startToday: () => {
+      const input = container.querySelector('#planStartDate');
+      if (input) input.value = todayISO();
+      container.querySelectorAll('.weekday-picker .pill').forEach(b => b.classList.toggle('active', +b.dataset.wd === weekdayIndex(todayISO())));
+    },
+    applyPlanSetup: () => applyPlanSetup(container),
     setWeek: (ds) => { state.ui.week = +ds.week; state.ui.plannerDay = (state.ui.week - 1) * 7; save(); renderPlanner(container); },
     setDay: (ds) => { state.ui.plannerDay = +ds.day; save(); renderPlanner(container); },
     toggleReasons: (ds) => {
       if (openReasons.has(ds.key)) openReasons.delete(ds.key); else openReasons.add(ds.key);
       renderPlanner(container);
     },
-    consumeMeal: (ds) => { consumeMeal(+ds.day, ds.slot, ds.person); save(); toast('Pasto segnato come consumato.', 'ok'); renderPlanner(container); },
+    consumeMeal: (ds) => {
+      const result = consumeMeal(+ds.day, ds.slot, ds.person);
+      if (!result.ok) { toast(actionError(result), 'warn', true); renderPlanner(container); return; }
+      save(); toast(`Pasto segnato come consumato.${repairText(result.repair)}`, 'ok'); renderPlanner(container);
+    },
     partialMeal: async (ds) => {
       const day = +ds.day, slot = ds.slot, person = ds.person;
       const portions = await openPartialModal(day, slot, person);
       if (!portions) return;
-      const left = consumeMeal(day, slot, person, portions);
+      const result = consumeMeal(day, slot, person, portions);
+      if (!result.ok) { toast(actionError(result), 'warn', true); renderPlanner(container); return; }
       save();
       renderPlanner(container);
-      if (left) showLeftoverReport(left, day, slot, person);
-      else toast('Pasto consumato per intero: nessun avanzo da registrare.', 'ok');
+      if (result.left) showLeftoverReport(result.left, day, slot, person);
+      else toast(`Pasto consumato per intero: nessun avanzo da registrare.${repairText(result.repair)}`, 'ok');
     },
-    undoMeal: (ds) => { undoMeal(+ds.day, ds.slot, ds.person); save(); toast('Consumo annullato.'); renderPlanner(container); },
+    undoMeal: (ds) => {
+      const result = undoMeal(+ds.day, ds.slot, ds.person);
+      if (!result.ok) { toast(actionError(result), 'warn'); return; }
+      save(); toast(`Consumo annullato.${repairText(result.repair)}`); renderPlanner(container);
+    },
     openRecipe: (ds) => openRecipeModal(+ds.day, ds.slot, ds.person),
     changeRecipe: (ds, el) => {
       const day = +ds.day, slot = ds.slot, person = ds.person;
@@ -396,11 +445,12 @@ function wire(container) {
         return;
       }
       const wasConsumed = isConsumed(day, slot, person);
-      changeMealRecipe(day, slot, person, el.value);
+      const result = changeMealRecipe(day, slot, person, el.value);
+      if (!result.ok) { toast(actionError(result), 'warn', true); renderPlanner(container); return; }
       save();
       toast(wasConsumed
-        ? 'Ricetta cambiata: la dispensa è stata riallineata al nuovo piatto.'
-        : 'Ricetta cambiata: fabbisogno, spesa e dispensa si aggiornano di conseguenza.', 'ok');
+        ? `Ricetta cambiata: la dispensa è stata riallineata al nuovo piatto.${repairText(result.repair)}`
+        : `Ricetta cambiata: fabbisogno, spesa e dispensa si aggiornano di conseguenza.${repairText(result.repair)}`, 'ok');
       renderPlanner(container);
     },
     editRecipe: (ds) => openRecipeEditor(+ds.day, ds.slot, ds.person, container),
@@ -450,13 +500,10 @@ function wire(container) {
         renderPlanner(container);
         return;
       }
-      if (isConsumed(day1, slot1, person) || isConsumed(day2, slot2, person)) {
-        const ok = await confirmModal({ title: 'Pasto già consumato', body: 'Uno dei due pasti risulta già segnato come consumato. Scambiarli comunque può disallineare la dispensa. Continuare?', okLabel: 'Scambia comunque', danger: true });
-        if (!ok) { renderPlanner(container); return; }
-      }
-      swapMeals(day1, slot1, person, day2, slot2, person);
+      const result = swapMeals(day1, slot1, person, day2, slot2, person);
+      if (!result.ok) { toast(actionError(result), 'warn'); renderPlanner(container); return; }
       save();
-      toast('Pasti scambiati: la lista della spesa si aggiorna di conseguenza.', 'ok');
+      toast(`Pasti scambiati: la lista della spesa si aggiorna di conseguenza.${repairText(result.repair)}`, 'ok');
       renderPlanner(container);
     },
     // Le kcal extra vanno prima in bozza: diventano effettive solo alla conferma.
@@ -472,6 +519,7 @@ function wire(container) {
     clearExtra: () => {
       state.settings.extraKcalF = 0; state.settings.extraKcalE = 0;
       state.ui.extraDraft = null;
+      invalidateShoppingPlan([1, 2, 3, 4]);
       save(); toast('Apporto extra azzerato: porzioni tornate a quelle standard.', 'ok');
       renderPlanner(container);
     },
@@ -482,6 +530,7 @@ function wire(container) {
       state.settings.extraKcalF = d.f.kcal; state.settings.extraSlotF = d.f.slot;
       state.settings.extraKcalE = d.e.kcal; state.settings.extraSlotE = d.e.slot;
       state.ui.extraDraft = null;
+      invalidateShoppingPlan([1, 2, 3, 4]);
       save();
       const after = weekTotals(week).food;
       const parts = [];
@@ -506,22 +555,29 @@ function wire(container) {
         ? MEAL_SLOTS.flatMap(s => [[s, 'f'], [s, 'e']])
         : res.scope === 'both' ? [[slot, 'f'], [slot, 'e']] : [[slot, person]];
       let n = 0;
+      const failures = [];
       // Le kcal mangiate fuori valgono per il pasto che stai saltando, non per l'intera
       // giornata: se salti tutto il giorno le assegno solo al pasto da cui sei partito.
       for (const [s, p] of targets) {
         const out = (s === slot && p === person) ? res.outside : null;
-        if (skipMeal(day, s, p, res.reason, out)) n++;
+        const result = skipMeal(day, s, p, res.reason, out);
+        if (result.ok) n++;
+        else failures.push(result);
       }
+      if (!n) { toast(actionError(failures[0]), 'warn', true); renderPlanner(container); return; }
       save();
       const delta = Math.round((before - weekTotals(week).food) * 100) / 100;
       const outTxt = res.outside?.kcal > 0 ? ` Registrate ${res.outside.kcal} kcal mangiate fuori.` : '';
-      toast(n === 1
+      const failureTxt = failures.length ? ` ${failures.length} non ancora confermabili per data o orario.` : '';
+      const message = n === 1
         ? `Pasto saltato.${delta > 0 ? ` Lista della spesa: −${eur(delta)}.` : ' Gli ingredienti restano in dispensa.'}${outTxt}`
-        : `${n} pasti saltati.${delta > 0 ? ` Lista della spesa: −${eur(delta)}.` : ' Gli ingredienti restano in dispensa.'}${outTxt}`, 'ok');
+        : `${n} pasti saltati.${delta > 0 ? ` Lista della spesa: −${eur(delta)}.` : ' Gli ingredienti restano in dispensa.'}${outTxt}`;
+      toast(message + failureTxt, failures.length ? 'warn' : 'ok');
       renderPlanner(container);
     },
     unskipMeal: (ds) => {
-      unskipMeal(+ds.day, ds.slot, ds.person);
+      const result = unskipMeal(+ds.day, ds.slot, ds.person);
+      if (!result.ok) { toast(actionError(result), 'warn'); return; }
       save(); toast('Pasto rimesso in programma: torna nel fabbisogno della settimana.', 'ok');
       renderPlanner(container);
     },

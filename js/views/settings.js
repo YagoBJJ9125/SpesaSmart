@@ -21,10 +21,15 @@ export function renderSettings(container) {
         ${field('Nome — colesterolo', `<input data-set="profileF" value="${esc(s.profileF)}">`)}
         ${field('Nome — low-carb', `<input data-set="profileE" value="${esc(s.profileE)}">`)}
         ${field('Supermercato', `<input data-set="market" value="${esc(s.market)}">`)}
-        ${field('Inizio del piano (giorno 1)', `<input type="date" data-set="planStartDate" value="${s.planStartDate}">`)}
         ${field('Ogni quanti giorni fai la spesa', `<input type="number" min="1" max="28" step="1" data-set="shopCadenceDays" value="${s.shopCadenceDays}">`)}
       </div>
-      <p class="faint" style="margin-top:8px">La settimana 1 parte da <b>${esc(weekdayName(s.planStartDate))} ${esc(fmtDateShort(s.planStartDate))}</b>. Puoi cambiare il giorno di partenza anche dal Piano ricettario, con un tocco sul giorno della settimana.</p>
+      <div class="notice info" style="margin-top:10px">
+        <div>
+          Il piano parte da <b>${esc(weekdayName(s.planStartDate))} ${esc(fmtDateShort(s.planStartDate))}</b>,
+          dalla <b>settimana ${esc(String(s.planCycleStartWeek || 1))}</b> del ciclo ricette.
+        </div>
+        <button class="btn secondary small" style="margin-top:10px" data-goto="planner">Configura dal Piano →</button>
+      </div>
     </div>
 
     <div class="card" style="margin-top:12px">
@@ -99,6 +104,10 @@ export function renderSettings(container) {
       save();
       toast('Impostazione salvata.', 'ok');
     });
+  });
+
+  container.querySelectorAll('[data-goto]').forEach(b => {
+    b.addEventListener('click', () => window.SpesaSmart.goTo(b.dataset.goto));
   });
 
   onAction(container, {

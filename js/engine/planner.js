@@ -2,6 +2,7 @@
 import { state, product, addStock, setStock } from '../core/store.js';
 import { recipeNutrition, slotScale, mealKey, isConsumed, isSkipped, isPending } from './calc.js';
 import { MEAL_SLOTS } from '../data/plan.js';
+import { SLOT_HOURS } from '../data/freezer.js';
 import { SUB_GROUPS } from '../data/products.js';
 import { HOUSEHOLD_ITEMS } from '../data/household.js';
 import { shelfLifeDays, KEEP_TIPS } from '../data/leftovers.js';
@@ -37,11 +38,102 @@ export function startDateForWeekday(wd) {
   return addDays(today, -back);
 }
 
-// Cambia l'inizio del piano mantenendo il resto dello stato.
+// La data e la settimana del ciclo formano un'unica configurazione. Finché non
+// esiste uno storico reale possiamo spostarle insieme; dopo il primo consumo o
+// salto, cambiare data riassegnerebbe silenziosamente quei fatti a un altro giorno.
+export function hasMealHistory() {
+  return Object.keys(state.mealConsumption || {}).length > 0
+    || Object.keys(state.mealSkips || {}).length > 0
+    || (state.leftovers || []).length > 0
+    || Object.keys(state.thawDone || {}).length > 0
+    || Object.keys(state.prepDone || {}).length > 0;
+}
+
+export function configurePlan(startISO, cycleWeek = state.settings.planCycleStartWeek || 1) {
+  if (!startISO || !/^\d{4}-\d{2}-\d{2}$/.test(startISO) || addDays(startISO, 0) !== startISO) {
+    return { ok: false, code: 'date', reason: 'Data non valida.' };
+  }
+  const week = Math.round(+cycleWeek || 0);
+  if (week < 1 || week > 4) return { ok: false, code: 'week', reason: 'La settimana deve essere compresa tra 1 e 4.' };
+  const offsetToday = daysBetween(startISO, todayISO());
+  if (offsetToday < 0) return { ok: false, code: 'future-start', reason: 'Il piano non può iniziare in una data futura.' };
+  if (offsetToday > 27) return { ok: false, code: 'expired-start', reason: 'La data iniziale deve rientrare negli ultimi 28 giorni.' };
+
+  const currentWeek = Math.min(4, Math.max(1, Math.round(+state.settings.planCycleStartWeek || 1)));
+  const weekChanged = week !== currentWeek;
+  const changed = startISO !== state.settings.planStartDate || week !== currentWeek;
+  if (changed && hasMealHistory()) {
+    return {
+      ok: false,
+      code: 'history',
+      reason: 'Data e settimana sono bloccate dopo il primo pasto registrato. Annulla prima lo storico oppure avvia un nuovo ciclo.',
+    };
+  }
+
+  let shoppingWeeks = [];
+  if (weekChanged && Array.isArray(state.plan) && state.plan.length === 28) {
+    restoreAutoPlanBaseline(0, state.plan.length - 1, new Date(), true);
+    const weekShift = (week - currentWeek + 4) % 4;
+    const dayShift = weekShift * 7;
+    state.plan = [...state.plan.slice(dayShift), ...state.plan.slice(0, dayShift)];
+    state.plan.forEach((day, idx) => {
+      day.day = idx + 1;
+      day.week = Math.floor(idx / 7) + 1;
+    });
+    shoppingWeeks = invalidateShoppingPlan([1, 2, 3, 4]);
+  }
+  state.settings.planStartDate = startISO;
+  state.settings.planCycleStartWeek = week;
+  const repair = changed ? rebalanceMealVariety(0) : { swaps: 0, changes: [], remaining: 0 };
+  return { ok: true, changed, startISO, cycleWeek: week, repair, shoppingWeeks };
+}
+
+// Compatibilità con i vecchi call site: ora passa comunque dalla guardia atomica.
 export function setPlanStart(iso) {
-  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
-  state.settings.planStartDate = iso;
-  return true;
+  return configurePlan(iso, state.settings.planCycleStartWeek || 1).ok;
+}
+
+export function cycleWeekForOperational(operationalWeek) {
+  return ((state.settings.planCycleStartWeek || 1) + operationalWeek - 2) % 4 + 1;
+}
+
+// Quando cambia il fabbisogno, gli acquisti già fatti restano intatti in dispensa
+// e nel purchaseLog. Si azzera soltanto il vecchio stato della checklist, che non
+// può certificare anche il nuovo piano, e si riapre la verifica del giro di spesa.
+export function invalidateShoppingPlan(weeks) {
+  const touched = [];
+  for (const week0 of new Set(weeks || [])) {
+    const week = Math.round(+week0 || 0);
+    if (week < 1 || week > 4) continue;
+    let changed = false;
+    for (const bucket of [state.shoppingStatus?.[week], state.packOverrides?.[week]]) {
+      if (!bucket) continue;
+      for (const key of Object.keys(bucket)) {
+        if (!key.startsWith('p:')) continue;
+        delete bucket[key];
+        changed = true;
+      }
+    }
+    let trip = state.shoppingTrips?.[week];
+    if (trip?.confirmedAt) {
+      trip.previousConfirmedAt = trip.confirmedAt;
+      trip.confirmedAt = null;
+      changed = true;
+    }
+    if (changed) {
+      if (!state.shoppingTrips) state.shoppingTrips = {};
+      if (!trip) {
+        const date = weekStartISO(week);
+        trip = state.shoppingTrips[week] = {
+          date,
+          nextDate: addDays(date, state.settings.shopCadenceDays || 7),
+        };
+      }
+      trip.needsRecheck = true;
+    }
+    if (changed) touched.push(week);
+  }
+  return touched;
 }
 
 // --- pasti ------------------------------------------------------------------
@@ -77,6 +169,34 @@ export function mealNutrition(dayIdx, slot, person) {
   return recipeNutrition(r, slotScale(person, slot, base.kcal));
 }
 
+// Momento reale del pasto. Lo storico si può sempre ricostruire; oggi lasciamo
+// una tolleranza di 30 minuti, ma un pasto serale o di domani non può risultare
+// già consumato. La guardia vive nel motore ed è quindi valida in ogni schermata.
+export function mealMoment(dayIdx, slot) {
+  if (!Number.isInteger(+dayIdx) || dayIdx < 0 || dayIdx >= state.plan.length || SLOT_HOURS[slot] === undefined) return null;
+  const hour = SLOT_HOURS[slot];
+  const d = new Date(isoForDay(+dayIdx) + 'T00:00:00');
+  d.setHours(Math.floor(hour), Math.round((hour % 1) * 60), 0, 0);
+  return d;
+}
+
+export function mealTiming(dayIdx, slot, now = new Date()) {
+  const scheduledAt = mealMoment(+dayIdx, slot);
+  if (!scheduledAt) return { allowed: false, code: 'invalid', reason: 'Pasto non valido.' };
+  const nowISO = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const mealISO = isoForDay(+dayIdx);
+  if (mealISO < nowISO) return { allowed: true, historical: true, scheduledAt };
+  if (mealISO > nowISO) {
+    return { allowed: false, code: 'future', reason: 'Non puoi confermare un pasto di un giorno futuro.', scheduledAt };
+  }
+  const availableAt = new Date(scheduledAt.getTime() - 30 * 60 * 1000);
+  if (now < availableAt) {
+    const time = availableAt.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    return { allowed: false, code: 'too-early', reason: `Potrai confermarlo dalle ${time}.`, scheduledAt, availableAt };
+  }
+  return { allowed: true, historical: false, scheduledAt, availableAt };
+}
+
 // Ingredienti che caratterizzano davvero un pranzo o una cena. Olio, spezie,
 // pane e contorni generici non bloccano la rotazione; proteine, legumi e verdure
 // riconoscibili invece non possono ricomparire nel pasto principale successivo
@@ -85,7 +205,7 @@ const VARIETY_PROTEIN_IDS = new Set([
   'chicken', 'turkey', 'tuna', 'mackerel', 'sardines', 'salmon',
   'chickpeas', 'lentils', 'beans',
 ]);
-const VARIETY_VEGETABLE_IDS = new Set(['peppers', 'eggplant', 'broccoli', 'cauliflower']);
+const VARIETY_VEGETABLE_IDS = new Set(['peppers', 'eggplant', 'broccoli', 'cauliflower', 'zucchini']);
 const MAIN_SLOTS = ['lunch', 'dinner'];
 
 export function mainMealIngredients(recipe) {
@@ -97,25 +217,30 @@ export function mainMealIngredients(recipe) {
     .map(([pid]) => pid);
 }
 
-export function mealVarietyConflict(dayIdx, slot, person, recipeOrId, ignore = null) {
-  // Lo storico è immutabile dal punto di vista della rotazione: serve poter
-  // ricostruire un pasto già mangiato anche se oggi quella ricetta è prevista
-  // più avanti nel piano.
-  if (dayIdx < todayDayIndex()) return null;
+function varietyContextRecipe(dayIdx, slot, person, now = new Date()) {
+  if (dayIdx < 0 || isSkipped(dayIdx, slot, person)) return null;
+  const moment = mealMoment(dayIdx, slot);
+  // Nel passato contano solo fatti confermati: un vecchio pasto rimasto pending
+  // non è una prova di ciò che è stato davvero mangiato.
+  if (moment && moment <= now) return isConsumed(dayIdx, slot, person) ? mealRecipe(dayIdx, slot, person) : null;
+  return mealRecipe(dayIdx, slot, person);
+}
+
+export function mealVarietyConflict(dayIdx, slot, person, recipeOrId, ignore = null, now = new Date()) {
   if (!MAIN_SLOTS.includes(slot)) return null;
+  const moment = mealMoment(dayIdx, slot);
+  // Una correzione storica è un fatto: non si blocca, si adatta il futuro.
+  if (moment && moment <= now) return null;
   const candidate = typeof recipeOrId === 'string' ? state.recipes[recipeOrId] : recipeOrId;
   const main = new Set(mainMealIngredients(candidate));
   if (!main.size) return null;
 
   const contexts = [];
   if (dayIdx > 0) for (const s of MAIN_SLOTS) contexts.push({ dayIdx: dayIdx - 1, slot: s });
-  for (const s of MAIN_SLOTS) {
-    if (s !== slot) contexts.push({ dayIdx, slot: s });
-  }
-  if (dayIdx < state.plan.length - 1) for (const s of MAIN_SLOTS) contexts.push({ dayIdx: dayIdx + 1, slot: s });
+  if (slot === 'dinner') contexts.push({ dayIdx, slot: 'lunch' });
   for (const ctx of contexts) {
     if (ignore && ctx.dayIdx === ignore.dayIdx && ctx.slot === ignore.slot) continue;
-    const other = mealRecipe(ctx.dayIdx, ctx.slot, person);
+    const other = varietyContextRecipe(ctx.dayIdx, ctx.slot, person, now);
     const repeated = mainMealIngredients(other).filter(pid => main.has(pid));
     if (!repeated.length) continue;
     return {
@@ -128,130 +253,116 @@ export function mealVarietyConflict(dayIdx, slot, person, recipeOrId, ignore = n
   return null;
 }
 
-function varietyScore(person, fromDayIdx = 0) {
-  let score = 0;
-  const sets = state.plan.map((day, dayIdx) => MAIN_SLOTS.map(slot =>
-    new Set(mainMealIngredients(mealRecipe(dayIdx, slot, person)))));
-  const overlap = (a, b) => {
-    let n = 0;
-    for (const pid of a) if (b.has(pid)) n++;
-    return n;
-  };
-  for (let d = Math.max(0, fromDayIdx); d < sets.length; d++) {
-    score += overlap(sets[d][0], sets[d][1]);
-    if (d === 0) continue;
-    for (const prev of sets[d - 1]) for (const cur of sets[d]) score += overlap(prev, cur);
-  }
-  return score;
+function missingRatio(dayIdx, slot, person, recipeId) {
+  const oldId = state.plan[dayIdx].meals[slot][person].recipe;
+  state.plan[dayIdx].meals[slot][person].recipe = recipeId;
+  const check = mealAvailability(dayIdx, slot, person);
+  state.plan[dayIdx].meals[slot][person].recipe = oldId;
+  return check.missing.reduce((sum, m) => sum + (m.need > 0 ? m.missing / m.need : 0), 0);
 }
 
-// Riordina solo pranzi e cene ancora da consumare. Non cambia ricette, quantità
-// o frequenze settimanali: sposta i piatti esistenti finché gli ingredienti
-// principali non si ripetono nello stesso giorno o in due giorni consecutivi.
-export function rebalanceMealVariety(fromDayIdx = todayDayIndex()) {
-  let swaps = 0;
-  for (const person of ['f', 'e']) {
-    const positions = [];
-    for (let dayIdx = Math.max(0, fromDayIdx); dayIdx < state.plan.length; dayIdx++) {
-      for (const slot of MAIN_SLOTS) {
-        if (isPending(dayIdx, slot, person)) positions.push({ dayIdx, slot });
-      }
-    }
-    let current = varietyScore(person, fromDayIdx);
-    for (let iteration = 0; current > 0 && iteration < 100; iteration++) {
-      let best = current;
-      let bestPair = null;
-      for (let i = 0; i < positions.length - 1; i++) {
-        const a = positions[i];
-        const mealA = state.plan[a.dayIdx].meals[a.slot][person];
-        for (let j = i + 1; j < positions.length; j++) {
-          const b = positions[j];
-          const mealB = state.plan[b.dayIdx].meals[b.slot][person];
-          if (mealA.recipe === mealB.recipe) continue;
-          const tmp = mealA.recipe; mealA.recipe = mealB.recipe; mealB.recipe = tmp;
-          const score = varietyScore(person, fromDayIdx);
-          const restore = mealA.recipe; mealA.recipe = mealB.recipe; mealB.recipe = restore;
-          if (score < best) { best = score; bestPair = [a, b]; }
-        }
-      }
-      if (!bestPair) break;
-      const [a, b] = bestPair;
-      const mealA = state.plan[a.dayIdx].meals[a.slot][person];
-      const mealB = state.plan[b.dayIdx].meals[b.slot][person];
-      const tmp = mealA.recipe; mealA.recipe = mealB.recipe; mealB.recipe = tmp;
-      current = best;
-      swaps++;
-    }
+function forwardVarietyOverlap(dayIdx, slot, person, recipe, now = new Date()) {
+  const main = new Set(mainMealIngredients(recipe));
+  if (!main.size) return 0;
+  const contexts = [];
+  if (slot === 'lunch') contexts.push({ dayIdx, slot: 'dinner' });
+  if (dayIdx < state.plan.length - 1) for (const nextSlot of MAIN_SLOTS) contexts.push({ dayIdx: dayIdx + 1, slot: nextSlot });
+  let count = 0;
+  for (const ctx of contexts) {
+    const other = varietyContextRecipe(ctx.dayIdx, ctx.slot, person, now);
+    for (const pid of mainMealIngredients(other)) if (main.has(pid)) count++;
+  }
+  return count;
+}
 
-    // Se la discesa diretta si ferma in un minimo locale, prova scambi temporanei
-    // (deterministici grazie al seed) e conserva sempre la combinazione migliore.
-    if (current > 0 && positions.length > 3) {
-      let seed = 0x5f3759df ^ (person === 'f' ? 0x13579bdf : 0x2468ace0) ^ fromDayIdx;
-      const random = () => {
-        seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
-        return (seed >>> 0) / 4294967296;
-      };
-      let annealScore = current;
-      let bestScore = current;
-      let bestRecipes = positions.map(p => state.plan[p.dayIdx].meals[p.slot][person].recipe);
-      const steps = 30000;
-      for (let step = 0; step < steps && bestScore > 0; step++) {
-        const i = Math.floor(random() * positions.length);
-        let j = Math.floor(random() * positions.length);
-        if (i === j) j = (j + 1) % positions.length;
-        const a = positions[i], b = positions[j];
-        const mealA = state.plan[a.dayIdx].meals[a.slot][person];
-        const mealB = state.plan[b.dayIdx].meals[b.slot][person];
-        if (mealA.recipe === mealB.recipe) continue;
-        const tmp = mealA.recipe; mealA.recipe = mealB.recipe; mealB.recipe = tmp;
-        const nextScore = varietyScore(person, fromDayIdx);
-        const temperature = 1.5 * (1 - step / steps) + 0.03;
-        const accept = nextScore <= annealScore || random() < Math.exp((annealScore - nextScore) / temperature);
-        if (accept) {
-          annealScore = nextScore;
-          if (nextScore < bestScore) {
-            bestScore = nextScore;
-            bestRecipes = positions.map(p => state.plan[p.dayIdx].meals[p.slot][person].recipe);
-          }
-        } else {
-          const restore = mealA.recipe; mealA.recipe = mealB.recipe; mealB.recipe = restore;
-        }
-      }
-      positions.forEach((p, i) => { state.plan[p.dayIdx].meals[p.slot][person].recipe = bestRecipes[i]; });
-      if (bestScore < current) swaps++;
-      current = bestScore;
-    }
+function autoPlanKey(dayIdx, slot, person) { return `${dayIdx}:${slot}:${person}`; }
 
-    // Ultima rete di sicurezza: se i conteggi del vecchio piano rendono
-    // impossibile risolvere tutto con soli scambi, sostituisce il minimo numero
-    // di pasti con una ricetta compatibile e poco usata dello stesso profilo.
-    for (let pass = 0; current > 0 && pass < 12; pass++) {
-      let changed = false;
-      const usage = {};
-      for (const day of state.plan) for (const slot of MAIN_SLOTS) {
-        const rid = day.meals[slot][person].recipe;
-        usage[rid] = (usage[rid] || 0) + 1;
-      }
-      for (const pos of positions) {
-        const currentRecipe = mealRecipe(pos.dayIdx, pos.slot, person);
-        if (!mealVarietyConflict(pos.dayIdx, pos.slot, person, currentRecipe)) continue;
-        const candidates = Object.entries(state.recipes)
-          .filter(([id, recipe]) => id !== state.plan[pos.dayIdx].meals[pos.slot][person].recipe
-            && recipe.cat === 'Pranzo/Cena' && recipe.profile === person
-            && !mealVarietyConflict(pos.dayIdx, pos.slot, person, recipe))
-          .sort((a, b) => (usage[a[0]] || 0) - (usage[b[0]] || 0) || a[1].name.localeCompare(b[1].name));
-        if (!candidates.length) continue;
-        state.plan[pos.dayIdx].meals[pos.slot][person].recipe = candidates[0][0];
-        usage[candidates[0][0]] = (usage[candidates[0][0]] || 0) + 1;
-        changed = true;
-        swaps++;
-      }
-      current = varietyScore(person, fromDayIdx);
-      if (!changed) break;
+function restoreAutoPlanBaseline(fromDayIdx = 0, toDayIdx = state.plan.length - 1, now = new Date(), forceAll = false) {
+  if (!state.autoPlanBaseline) state.autoPlanBaseline = {};
+  for (const [key, recipeId] of Object.entries(state.autoPlanBaseline)) {
+    const [dayRaw, slot, person] = key.split(':');
+    const dayIdx = +dayRaw;
+    const meal = state.plan[dayIdx]?.meals?.[slot]?.[person];
+    if (!meal || !state.recipes[recipeId]) { delete state.autoPlanBaseline[key]; continue; }
+    const moment = mealMoment(dayIdx, slot);
+    const inWindow = dayIdx >= fromDayIdx && dayIdx <= toDayIdx;
+    const restorable = forceAll || (inWindow && isPending(dayIdx, slot, person) && moment && moment > now);
+    if (restorable) {
+      meal.recipe = recipeId;
+      delete state.autoPlanBaseline[key];
+    } else if (!isPending(dayIdx, slot, person) || !moment || moment <= now) {
+      // È ormai un fatto o uno slot trascorso: la ricetta mostrata diventa definitiva.
+      delete state.autoPlanBaseline[key];
     }
   }
-  if (swaps) pruneCustomRecipes();
-  return { swaps, remaining: varietyScore('f', fromDayIdx) + varietyScore('e', fromDayIdx) };
+}
+
+// Ripara solo i singoli pasti che devono ancora avvenire. Lo storico e gli slot
+// già trascorsi oggi non vengono mai riordinati; la prima ricetta compatibile è
+// scelta privilegiando ciò che la dispensa può davvero coprire.
+export function rebalanceMealVariety(fromDayIdx = todayDayIndex(), now = new Date()) {
+  const startDay = Math.max(0, fromDayIdx);
+  // La regola riguarda il pasto/giorno successivo: ricalcolare oltre due giorni
+  // trasformerebbe una singola conferma in un rimescolamento dell'intero mese.
+  const endDay = Math.min(state.plan.length - 1, startDay + 1);
+  const before = new Map();
+  for (let dayIdx = startDay; dayIdx <= endDay; dayIdx++) for (const slot of MAIN_SLOTS) {
+    for (const person of ['f', 'e']) before.set(autoPlanKey(dayIdx, slot, person), state.plan[dayIdx].meals[slot][person].recipe);
+  }
+  restoreAutoPlanBaseline(startDay, endDay, now);
+
+  const usage = {};
+  for (const day of state.plan) for (const slot of MAIN_SLOTS) for (const person of ['f', 'e']) {
+    const rid = day.meals[slot][person].recipe;
+    usage[person + ':' + rid] = (usage[person + ':' + rid] || 0) + 1;
+  }
+
+  for (let dayIdx = startDay; dayIdx <= endDay; dayIdx++) {
+    for (const slot of MAIN_SLOTS) {
+      const moment = mealMoment(dayIdx, slot);
+      if (!moment || moment <= now) continue;
+      for (const person of ['f', 'e']) {
+        if (!isPending(dayIdx, slot, person)) continue;
+        const currentId = state.plan[dayIdx].meals[slot][person].recipe;
+        if (!mealVarietyConflict(dayIdx, slot, person, currentId, null, now)) continue;
+        const candidates = Object.entries(state.recipes)
+          .filter(([id, recipe]) => id !== currentId
+            && recipe.cat === 'Pranzo/Cena' && recipe.profile === person
+            && !mealVarietyConflict(dayIdx, slot, person, recipe, null, now))
+          .map(([id, recipe]) => ({
+            id, recipe,
+            forward: forwardVarietyOverlap(dayIdx, slot, person, recipe, now),
+            missing: missingRatio(dayIdx, slot, person, id),
+            usage: usage[person + ':' + id] || 0,
+          }))
+          .sort((a, b) => a.forward - b.forward || a.missing - b.missing || a.usage - b.usage || a.recipe.name.localeCompare(b.recipe.name));
+        if (!candidates.length) continue;
+        const chosen = candidates[0];
+        const key = autoPlanKey(dayIdx, slot, person);
+        if (!state.autoPlanBaseline[key]) state.autoPlanBaseline[key] = currentId;
+        state.plan[dayIdx].meals[slot][person].recipe = chosen.id;
+        usage[person + ':' + currentId] = Math.max(0, (usage[person + ':' + currentId] || 1) - 1);
+        usage[person + ':' + chosen.id] = (usage[person + ':' + chosen.id] || 0) + 1;
+      }
+    }
+  }
+
+  let remaining = 0;
+  for (let dayIdx = startDay; dayIdx <= endDay; dayIdx++) for (const slot of MAIN_SLOTS) {
+    const moment = mealMoment(dayIdx, slot);
+    if (!moment || moment <= now) continue;
+    for (const person of ['f', 'e']) if (isPending(dayIdx, slot, person)
+      && mealVarietyConflict(dayIdx, slot, person, mealRecipe(dayIdx, slot, person), null, now)) remaining++;
+  }
+  const changes = [];
+  for (const [key, oldId] of before) {
+    const [dayRaw, slot, person] = key.split(':');
+    const dayIdx = +dayRaw;
+    const newId = state.plan[dayIdx]?.meals?.[slot]?.[person]?.recipe;
+    if (newId && newId !== oldId) changes.push({ dayIdx, slot, person, from: oldId, to: newId });
+  }
+  if (changes.length) invalidateShoppingPlan(changes.map(c => weekOfDay(c.dayIdx)));
+  return { swaps: changes.length, changes, remaining };
 }
 
 // --- fabbisogno settimanale -------------------------------------------------
@@ -290,9 +401,13 @@ export function weekCoverage(week) {
         const key = mealKey(d, slot, person);
         if (!isPending(d, slot, person)) continue;
         const ing = mealIngredients(d, slot, person);
-        const missing = [];
+        const required = {};
         for (const [pid0, q] of Object.entries(ing)) {
           const pid = effectivePid(pid0, week);
+          required[pid] = (required[pid] || 0) + q;
+        }
+        const missing = [];
+        for (const [pid, q] of Object.entries(required)) {
           const have = stock[pid] || 0;
           if (have < q) missing.push({ pid, name: product(pid)?.name || pid, need: q, have: Math.max(0, have) });
           stock[pid] = Math.max(0, have - q);
@@ -375,6 +490,13 @@ export function shoppingRows(week) {
   }
   const statusW = state.shoppingStatus[week] || {};
   const packsW = state.packOverrides[week] || {};
+  // Una riga realmente acquistata resta visibile anche quando i pasti consumati
+  // portano il fabbisogno residuo a zero: quantità e costo sono fatti storici.
+  for (const key of new Set([...Object.keys(statusW), ...Object.keys(packsW)])) {
+    if (!key.startsWith('p:') || (statusW[key] !== 'bought' && !(packsW[key] > 0))) continue;
+    const pid = key.slice(2);
+    if (!eff[pid]) eff[pid] = { need: 0, from: new Set() };
+  }
   const rows = [];
   for (const [pid, info] of Object.entries(eff)) {
     const p = product(pid);
@@ -385,6 +507,10 @@ export function shoppingRows(week) {
     const missing = Math.max(0, info.need - have);
     let packs = missing > 0 ? Math.ceil(missing / u.packQty) : 0;
     if (packsW[key] !== undefined) packs = packsW[key];
+    else if (statusW[key] === 'bought') {
+      const logged = state.purchaseLog.filter(x => x.week === week && x.pid === pid).pop();
+      if (logged?.qty > 0) packs = logged.qty / u.packQty;
+    }
     if (info.need > 0 || packs > 0) {
       rows.push({
         key, pid, p,
@@ -561,9 +687,18 @@ export function substituteProduct(week, origPid, newPid) {
 }
 
 export function swapMeals(dayA, slotA, personA, dayB, slotB, personB) {
+  if (!isPending(dayA, slotA, personA) || !isPending(dayB, slotB, personB)) {
+    return { ok: false, code: 'recorded', reason: 'I pasti già consumati o saltati non si possono scambiare: annulla prima la registrazione.' };
+  }
+  if (!state.autoPlanBaseline) state.autoPlanBaseline = {};
+  delete state.autoPlanBaseline[autoPlanKey(dayA, slotA, personA)];
+  delete state.autoPlanBaseline[autoPlanKey(dayB, slotB, personB)];
   const a = state.plan[dayA].meals[slotA][personA];
   const b = state.plan[dayB].meals[slotB][personB];
   const t = a.recipe; a.recipe = b.recipe; b.recipe = t;
+  invalidateShoppingPlan([weekOfDay(dayA), weekOfDay(dayB)]);
+  const repair = rebalanceMealVariety(Math.min(dayA, dayB));
+  return { ok: true, repair };
 }
 
 // Copia l'intero pasto fra i due profili creando una copia indipendente: dopo
@@ -588,7 +723,8 @@ export function copyMeal(dayIdx, slot, fromPerson, toPerson) {
     source: `Pasto copiato dal profilo ${fromPerson}`,
     custom: true,
   };
-  changeMealRecipe(dayIdx, slot, toPerson, id);
+  const changed = changeMealRecipe(dayIdx, slot, toPerson, id);
+  if (!changed.ok) { delete state.recipes[id]; return null; }
   return id;
 }
 
@@ -599,14 +735,45 @@ export function setMealRecipe(dayIdx, slot, person, recipeId) {
 // Cambia la ricetta di un pasto tenendo allineata la dispensa: se il pasto risultava
 // già consumato, rimette in dispensa gli ingredienti vecchi e scala quelli nuovi,
 // altrimenti la dispensa resterebbe scalata per un piatto che non hai mangiato.
-export function changeMealRecipe(dayIdx, slot, person, recipeId) {
-  if (!state.recipes[recipeId]) return false;
+export function changeMealRecipe(dayIdx, slot, person, recipeId, now = new Date()) {
+  if (!state.recipes[recipeId]) return { ok: false, code: 'recipe', reason: 'Ricetta non valida.' };
+  const oldRecipeId = state.plan[dayIdx]?.meals?.[slot]?.[person]?.recipe;
+  if (!oldRecipeId) return { ok: false, code: 'meal', reason: 'Pasto non valido.' };
+  if (oldRecipeId === recipeId) return { ok: true, changed: false, repair: { swaps: 0, changes: [], remaining: 0 } };
+  if (!state.autoPlanBaseline) state.autoPlanBaseline = {};
+  const planKey = autoPlanKey(dayIdx, slot, person);
+  const oldAutoBaseline = state.autoPlanBaseline[planKey];
+  delete state.autoPlanBaseline[planKey];
   const wasConsumed = isConsumed(dayIdx, slot, person);
-  if (wasConsumed) undoMeal(dayIdx, slot, person);
+  const preservedPortions = wasConsumed
+    ? recordedPortions(dayIdx, slot, person, state.mealConsumption[mealKey(dayIdx, slot, person)])
+    : null;
+  const snapshot = wasConsumed ? {
+    pantry: { ...state.pantry },
+    pantryExpected: { ...state.pantryExpected },
+    consumption: { ...state.mealConsumption[mealKey(dayIdx, slot, person)], used: { ...state.mealConsumption[mealKey(dayIdx, slot, person)].used } },
+    leftovers: JSON.parse(JSON.stringify(state.leftovers || [])),
+  } : null;
+  if (wasConsumed) undoMealRaw(dayIdx, slot, person);
   setMealRecipe(dayIdx, slot, person, recipeId);
-  if (wasConsumed) consumeMeal(dayIdx, slot, person);
+  let result;
+  if (wasConsumed) {
+    result = consumeMeal(dayIdx, slot, person, preservedPortions, now);
+    if (!result.ok) {
+      state.plan[dayIdx].meals[slot][person].recipe = oldRecipeId;
+      state.pantry = snapshot.pantry;
+      state.pantryExpected = snapshot.pantryExpected;
+      state.mealConsumption[mealKey(dayIdx, slot, person)] = snapshot.consumption;
+      state.leftovers = snapshot.leftovers;
+      if (oldAutoBaseline) state.autoPlanBaseline[planKey] = oldAutoBaseline;
+      return { ...result, rolledBack: true };
+    }
+  } else {
+    result = { ok: true, repair: rebalanceMealVariety(Math.max(0, dayIdx), now) };
+  }
+  if (!wasConsumed) invalidateShoppingPlan([weekOfDay(dayIdx)]);
   pruneCustomRecipes();
-  return true;
+  return { ok: true, changed: true, repair: result.repair };
 }
 
 // Ricetta personalizzata per un singolo pasto: nome, ingredienti e quantità decisi da te.
@@ -633,7 +800,8 @@ export function saveCustomRecipe(dayIdx, slot, person, { name, ingredients, cat,
     source: 'Ricetta personalizzata',
     custom: true,
   };
-  changeMealRecipe(dayIdx, slot, person, id);
+  const changed = changeMealRecipe(dayIdx, slot, person, id);
+  if (!changed.ok) { delete state.recipes[id]; return null; }
   return id;
 }
 
@@ -650,6 +818,10 @@ export function pruneCustomRecipes() {
   }
   // Una ricetta personalizzata citata da un pasto saltato va comunque conservata.
   for (const s of Object.values(state.mealSkips || {})) if (s.recipe) used.add(s.recipe);
+  // Anche una ricetta temporaneamente sostituita dal ripianificatore deve restare:
+  // serve per poter annullare il fatto che ha provocato il cambio automatico.
+  for (const id of Object.values(state.autoPlanBaseline || {})) if (id) used.add(id);
+  for (const rec of Object.values(state.mealConsumption || {})) if (rec.autoBaseline) used.add(rec.autoBaseline);
   for (const [id, r] of Object.entries(state.recipes)) {
     if (r.custom && !used.has(id)) delete state.recipes[id];
   }
@@ -659,42 +831,108 @@ export function pruneCustomRecipes() {
 // `portions` = {pid: frazione mangiata} (1 tutto, 0.5 metà, 0 avanzato tutto).
 // Quello che non mangi non viene scalato dalla dispensa: resta lì come avanzo e
 // viene riassorbito dai pasti successivi che prevedono lo stesso ingrediente.
-export function consumeMeal(dayIdx, slot, person, portions = null) {
-  if (isConsumed(dayIdx, slot, person)) return;
-  if (isSkipped(dayIdx, slot, person)) return;   // prima va rimesso in programma
+function mealUsage(dayIdx, slot, person, portions = null) {
   const week = weekOfDay(dayIdx);
   const ing = mealIngredients(dayIdx, slot, person);
-  const used = {};      // quantità effettivamente scalata (mai più di quanto c'era)
-  const short = {};     // quanto mancava rispetto alla ricetta
-  const left = {};      // quanto è avanzato e resta in dispensa
+  const used = {};
+  const left = {};
+  const required = {};
+  const normalizedPortions = {};
+  const invalid = [];
   for (const [pid0, q] of Object.entries(ing)) {
     const pid = effectivePid(pid0, week);
-    const factor = portions && portions[pid0] !== undefined ? Math.min(1, Math.max(0, +portions[pid0])) : 1;
+    const supplied = portions && portions[pid0] !== undefined;
+    const rawFactor = supplied ? +portions[pid0] : 1;
+    if (!Number.isFinite(rawFactor)) invalid.push(pid0);
+    const factor = Number.isFinite(rawFactor) ? Math.min(1, Math.max(0, rawFactor)) : 1;
+    normalizedPortions[pid0] = factor;
     const want = Math.round(q * factor);
     const leftQty = Math.round(q - want);
-    const have = state.pantry[pid] || 0;
-    const taken = Math.min(have, want);
-    addStock(pid, -taken);
-    used[pid] = taken;
-    if (taken < want) short[pid] = want - taken;
-    if (leftQty > 0) left[pid] = leftQty;
+    required[pid] = (required[pid] || 0) + Math.round(q);
+    if (want > 0) used[pid] = (used[pid] || 0) + want;
+    if (leftQty > 0) left[pid] = (left[pid] || 0) + leftQty;
   }
-  state.mealConsumption[mealKey(dayIdx, slot, person)] = {
-    at: new Date().toISOString(), used,
-    ...(Object.keys(short).length ? { short } : {}),
-    ...(Object.keys(left).length ? { left } : {}),
-  };
-  for (const [pid, qty] of Object.entries(left)) addLeftover(pid, qty, dayIdx, slot, person);
-  return Object.keys(left).length ? left : null;
+  return { used, left, required, portions: normalizedPortions, invalid };
 }
 
-export function undoMeal(dayIdx, slot, person) {
+function recordedPortions(dayIdx, slot, person, rec) {
+  if (rec?.portions) return { ...rec.portions };
+  if (!rec?.left) return null;
+  const week = weekOfDay(dayIdx);
+  const ing = mealIngredients(dayIdx, slot, person);
+  const totals = {};
+  for (const [pid0, qty] of Object.entries(ing)) {
+    const pid = effectivePid(pid0, week);
+    totals[pid] = (totals[pid] || 0) + qty;
+  }
+  const out = {};
+  for (const [pid0] of Object.entries(ing)) {
+    const pid = effectivePid(pid0, week);
+    out[pid0] = totals[pid] > 0 ? Math.min(1, Math.max(0, (rec.used?.[pid] || 0) / totals[pid])) : 1;
+  }
+  return out;
+}
+
+// Controllo reale e atomico della dispensa. `weekCoverage` resta una previsione
+// sequenziale; questa funzione verifica invece il pasto che stai confermando ora.
+export function mealAvailability(dayIdx, slot, person, portions = null, stock = state.pantry) {
+  const usage = mealUsage(dayIdx, slot, person, portions);
+  const { used, left, required, invalid } = usage;
+  const missing = [];
+  for (const [pid, need] of Object.entries(required)) {
+    const have = Math.max(0, Math.round(stock?.[pid] || 0));
+    if (have < need) {
+      const p = product(pid);
+      missing.push({ pid, name: p?.name || pid, unit: p?.unit || '', need, have, missing: need - have });
+    }
+  }
+  return { ok: missing.length === 0 && invalid.length === 0, ...usage, missing };
+}
+
+export function consumeMeal(dayIdx, slot, person, portions = null, now = new Date()) {
+  if (isConsumed(dayIdx, slot, person)) return { ok: false, code: 'already', reason: 'Il pasto risulta già consumato.' };
+  if (isSkipped(dayIdx, slot, person)) return { ok: false, code: 'skipped', reason: 'Prima rimetti il pasto in programma.' };
+  const timing = mealTiming(dayIdx, slot, now);
+  if (!timing.allowed) return { ok: false, code: timing.code, reason: timing.reason, timing };
+  const availability = mealAvailability(dayIdx, slot, person, portions);
+  if (availability.invalid.length) {
+    return { ok: false, code: 'portions', reason: 'Le frazioni del pasto non sono valide.', invalid: availability.invalid };
+  }
+  if (!availability.ok) {
+    return { ok: false, code: 'stock', reason: 'La dispensa non contiene tutto ciò che serve.', missing: availability.missing };
+  }
+  const { used, left } = availability;
+  const key = mealKey(dayIdx, slot, person);
+  const autoBaseline = state.autoPlanBaseline?.[autoPlanKey(dayIdx, slot, person)] || null;
+  for (const [pid, qty] of Object.entries(used)) addStock(pid, -qty);
+  state.mealConsumption[key] = {
+    at: now.toISOString(), used,
+    ...(portions ? { portions: availability.portions } : {}),
+    ...(Object.keys(left).length ? { left } : {}),
+    ...(autoBaseline ? { autoBaseline } : {}),
+  };
+  for (const [pid, qty] of Object.entries(left)) addLeftover(pid, qty, dayIdx, slot, person);
+  const repair = rebalanceMealVariety(Math.max(0, dayIdx), now);
+  return { ok: true, left: Object.keys(left).length ? left : null, repair };
+}
+
+function undoMealRaw(dayIdx, slot, person) {
   const rec = state.mealConsumption[mealKey(dayIdx, slot, person)];
-  if (!rec) return;
+  if (!rec) return false;
   for (const [pid, q] of Object.entries(rec.used)) addStock(pid, q);
+  if (rec.autoBaseline && state.recipes[rec.autoBaseline]) {
+    state.plan[dayIdx].meals[slot][person].recipe = rec.autoBaseline;
+  }
   delete state.mealConsumption[mealKey(dayIdx, slot, person)];
   // Gli avanzi registrati da questo pasto non hanno più senso: il pasto non è più consumato.
   state.leftovers = (state.leftovers || []).filter(l => !(l.dayIdx === dayIdx && l.slot === slot && l.person === person));
+  return true;
+}
+
+export function undoMeal(dayIdx, slot, person, now = new Date()) {
+  if (!undoMealRaw(dayIdx, slot, person)) return { ok: false, code: 'not-consumed', reason: 'Il pasto non risulta consumato.' };
+  const repair = rebalanceMealVariety(Math.max(0, dayIdx), now);
+  return { ok: true, repair };
 }
 
 // --- avanzi -----------------------------------------------------------------
@@ -841,20 +1079,24 @@ export function dayEnergy(dayIdx, person) {
 // ingredienti restano lì. Da qui discende tutto il resto — il fabbisogno della
 // settimana cala, la lista della spesa si accorcia e quello che è già stato comprato
 // diventa scorta che riduce la spesa delle settimane successive.
-export function skipMeal(dayIdx, slot, person, reason = 'fuori', outside = null) {
+export function skipMeal(dayIdx, slot, person, reason = 'fuori', outside = null, now = new Date()) {
   const key = mealKey(dayIdx, slot, person);
-  if (state.mealConsumption[key]) return false;   // già consumato: prima va annullato
+  if (state.mealConsumption[key]) return { ok: false, code: 'consumed', reason: 'Il pasto risulta già consumato: annulla prima il consumo.' };
+  const timing = mealTiming(dayIdx, slot, now);
+  if (!timing.allowed) return { ok: false, code: timing.code, reason: timing.reason, timing };
   if (!state.mealSkips) state.mealSkips = {};
   const nut = mealNutrition(dayIdx, slot, person);
   state.mealSkips[key] = {
-    at: new Date().toISOString(),
+    at: now.toISOString(),
     reason,
     recipe: state.plan[dayIdx]?.meals?.[slot]?.[person]?.recipe || null,
     kcal: Math.round(nut.kcal),
     cost: nut.cost,
     ...(outside && (outside.kcal > 0 || outside.desc) ? { outside: { desc: outside.desc || '', kcal: Math.max(0, Math.round(+outside.kcal || 0)) } } : {}),
   };
-  return true;
+  invalidateShoppingPlan([weekOfDay(dayIdx)]);
+  const repair = rebalanceMealVariety(Math.max(0, dayIdx), now);
+  return { ok: true, repair };
 }
 
 // Cosa hai mangiato fuori al posto del pasto saltato: entra nel bilancio calorico
@@ -867,8 +1109,13 @@ export function setMealOutside(dayIdx, slot, person, outside) {
   return true;
 }
 
-export function unskipMeal(dayIdx, slot, person) {
-  if (state.mealSkips) delete state.mealSkips[mealKey(dayIdx, slot, person)];
+export function unskipMeal(dayIdx, slot, person, now = new Date()) {
+  const key = mealKey(dayIdx, slot, person);
+  if (!state.mealSkips?.[key]) return { ok: false, code: 'not-skipped', reason: 'Il pasto non risulta saltato.' };
+  delete state.mealSkips[key];
+  invalidateShoppingPlan([weekOfDay(dayIdx)]);
+  const repair = rebalanceMealVariety(Math.max(0, dayIdx), now);
+  return { ok: true, repair };
 }
 
 export { isSkipped, isPending };
@@ -940,7 +1187,9 @@ export function pantryProjection(week) {
   const rows = shoppingRows(week);
   const plannedBuy = {};
   for (const r of rows) {
-    if (r.status !== 'pantry') plannedBuy[r.pid] = (plannedBuy[r.pid] || 0) + r.packs * r.packQty;
+    // Le righe "bought" sono già entrate in `have`: sommarle di nuovo
+    // gonfierebbe artificialmente la copertura della dispensa.
+    if (r.status === 'todo') plannedBuy[r.pid] = (plannedBuy[r.pid] || 0) + r.packs * r.packQty;
   }
   const out = {};
   for (const p of state.products) {
@@ -1042,13 +1291,15 @@ export function shoppingTrip(week) {
     nextDate: t?.nextDate || addDays(date, cadence),
     confirmedAt: t?.confirmedAt || null,
     confirmed: !!t?.confirmedAt,
+    needsRecheck: !!t?.needsRecheck,
+    previousConfirmedAt: t?.previousConfirmedAt || null,
   };
 }
 
 export function setShoppingTrip(week, patch) {
   if (!state.shoppingTrips) state.shoppingTrips = {};
   const cur = shoppingTrip(week);
-  const next = { date: cur.date, nextDate: cur.nextDate, confirmedAt: cur.confirmedAt, ...patch };
+  const next = { ...(state.shoppingTrips[week] || {}), date: cur.date, nextDate: cur.nextDate, confirmedAt: cur.confirmedAt, ...patch };
   if (next.nextDate <= next.date) next.nextDate = addDays(next.date, state.settings.shopCadenceDays || 7);
   state.shoppingTrips[week] = next;
   return shoppingTrip(week);
@@ -1076,7 +1327,7 @@ export function tripCoverage(week) {
 }
 
 export function confirmShoppingTrip(week) {
-  return setShoppingTrip(week, { confirmedAt: new Date().toISOString() });
+  return setShoppingTrip(week, { confirmedAt: new Date().toISOString(), needsRecheck: false });
 }
 
 export function unconfirmShoppingTrip(week) {
