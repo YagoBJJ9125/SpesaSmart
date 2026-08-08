@@ -1,38 +1,80 @@
 // Segretario: promemoria di preparazione (ammollo, marinatura, scongelamento) e agenda del giorno.
 import { state } from '../core/store.js';
 import { MEAL_SLOTS, SLOT_LABELS } from '../data/plan.js';
-import { mealRecipe, mealIngredients, isoForDay, weekOfDay } from './planner.js';
+import { mealRecipe, isoForDay, weekOfDay } from './planner.js';
 import { weekCoverage } from './planner.js';
 import { isConsumed, isSkipped, isPending } from './calc.js';
-import { addDays, todayISO } from '../core/dom.js';
+import { SLOT_HOURS } from '../data/freezer.js';
 
 const PREP_HINTS = [
-  { re: /ammoll/i, text: 'Metti in ammollo i legumi la sera prima (8-12 ore).' },
-  { re: /marina/i, text: 'Marina la carne o il pesce qualche ora prima di cucinare.' },
-  { re: /scongel/i, text: 'Sposta il surgelato in frigo la sera prima per farlo scongelare.' },
-  { re: /riposare|riposo/i, text: 'Prevedi tempo di riposo per l\'impasto/marinatura.' },
+  { kind: 'soak', re: /ammoll/i, hours: 12, text: 'Metti in ammollo i legumi: servono almeno 12 ore.' },
+  { kind: 'marinate', re: /marina/i, hours: 4, text: 'Prepara la marinatura con qualche ora di anticipo.' },
+  { kind: 'rest', re: /riposare|riposo/i, hours: 2, text: 'Prevedi il tempo di riposo dell’impasto o della preparazione.' },
 ];
 
-// Promemoria per la sera del giorno dayIdx, riferiti ai pasti del giorno dayIdx+1.
-export function prepReminders(dayIdx) {
-  const nextDay = dayIdx + 1;
-  if (!state.plan[nextDay]) return [];
-  const out = [];
-  for (const slot of MEAL_SLOTS) {
-    for (const person of ['f', 'e']) {
-      if (!isPending(nextDay, slot, person)) continue;   // niente preparativi per pasti saltati o già fatti
-      const r = mealRecipe(nextDay, slot, person);
-      if (!r) continue;
-      const text = (r.instructions || []).join(' ');
-      for (const hint of PREP_HINTS) {
-        if (hint.re.test(text)) {
-          out.push({ recipe: r.name, slot: SLOT_LABELS[slot], person, text: hint.text });
+function mealMoment(dayIdx, slot) {
+  const d = new Date(isoForDay(dayIdx) + 'T00:00:00');
+  d.setMinutes(Math.round((SLOT_HOURS[slot] ?? 12) * 60));
+  return d;
+}
+
+function localISO(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function prepKey(dayIdx, slot, person, kind) { return `${dayIdx}:${slot}:${person}:${kind}`; }
+export function markPrepDone(key) {
+  if (!state.prepDone) state.prepDone = {};
+  state.prepDone[key] = new Date().toISOString();
+}
+export function undoPrepDone(key) { if (state.prepDone) delete state.prepDone[key]; }
+
+export function prepTasks(fromDayIdx, horizonDays = 2, now = new Date()) {
+  const tasks = [];
+  const last = Math.min(27, fromDayIdx + horizonDays);
+  for (let dayIdx = fromDayIdx; dayIdx <= last; dayIdx++) {
+    for (const slot of MEAL_SLOTS) {
+      for (const person of ['f', 'e']) {
+        if (!isPending(dayIdx, slot, person)) continue;
+        const recipe = mealRecipe(dayIdx, slot, person);
+        if (!recipe) continue;
+        const text = (recipe.instructionsOverride || recipe.instructions || []).join(' ');
+        const eatAt = mealMoment(dayIdx, slot);
+        if (eatAt <= now) continue;
+        for (const hint of PREP_HINTS) {
+          if (!hint.re.test(text)) continue;
+          const dueAt = new Date(eatAt.getTime() - hint.hours * 3600000);
+          const key = prepKey(dayIdx, slot, person, hint.kind);
+          tasks.push({
+            key, kind: hint.kind, dayIdx, slot, person, recipe,
+            text: hint.text, hours: hint.hours, eatAt, dueAt,
+            dueISO: localISO(dueAt), overdue: dueAt <= now,
+            dueToday: localISO(dueAt) === localISO(now),
+            done: !!state.prepDone?.[key],
+          });
           break;
         }
       }
     }
   }
-  return out;
+  return tasks.sort((a, b) => a.dueAt - b.dueAt);
+}
+
+export function prepAgenda(dayIdx, now = new Date()) {
+  const all = prepTasks(dayIdx, 2, now);
+  return {
+    overdue: all.filter(t => !t.done && t.overdue),
+    today: all.filter(t => !t.done && !t.overdue && t.dueToday),
+    soon: all.filter(t => !t.done && !t.overdue && !t.dueToday),
+    done: all.filter(t => t.done),
+  };
+}
+
+// Promemoria per la sera del giorno dayIdx, riferiti ai pasti del giorno dayIdx+1.
+export function prepReminders(dayIdx) {
+  return prepTasks(dayIdx, 2)
+    .filter(t => t.dayIdx === dayIdx + 1)
+    .map(t => ({ recipe: t.recipe.name, slot: SLOT_LABELS[t.slot], person: t.person, text: t.text }));
 }
 
 // Agenda di oggi: pasti da consumare/segnare, con avviso se mancano ingredienti.

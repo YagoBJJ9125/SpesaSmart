@@ -1,5 +1,5 @@
 {
-  "version": "15.6.0",
+  "version": "15.7.0",
   "name": "SpesaSmart modulare",
-  "notes": "Bilancio calorico giornaliero che si aggiorna a ogni pasto confermato, pasti mangiati fuori con calorie stimate quando salti un pasto, cambio ricetta chiarito e personalizzazione di ingredienti e quantità del singolo pasto."
+  "notes": "Ingredienti aggiuntivi con ricerca, categorie, quantità rapide e anteprima dispensa; copia pasto fra profili; Segretario prioritario con notifiche; regola anti-ripetizione; chiusura X in tutte le finestre."
 }

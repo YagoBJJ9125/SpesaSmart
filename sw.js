@@ -1,6 +1,6 @@
 // SpesaSmart service worker: network-first con fallback offline.
 // Gli aggiornamenti passano da version.json (controllato dall'app): la cache non trattiene mai i file vecchi quando c'è rete.
-const CACHE = 'spesasmart-v15-6';
+const CACHE = 'spesasmart-v15-7';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -23,6 +23,20 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'CLEAR_CACHES') {
     event.waitUntil(caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))));
   }
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      const open = list[0];
+      if (open) {
+        open.postMessage({ type: 'OPEN_VIEW', view: 'prep' });
+        return open.focus();
+      }
+      return clients.openWindow('./');
+    })
+  );
 });
 
 self.addEventListener('fetch', (event) => {

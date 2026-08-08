@@ -3,6 +3,8 @@ import { state, loadState, save } from './core/store.js';
 import { $, $$, toast } from './core/dom.js';
 import { initUpdater } from './core/updater.js';
 import { APP_VERSION } from './core/version.js';
+import { initPrepNotifications } from './core/notifications.js';
+import { rebalanceMealVariety } from './engine/planner.js';
 
 import { renderDashboard } from './views/dashboard.js';
 import { renderPlanner } from './views/planner.js';
@@ -23,6 +25,8 @@ const VIEWS = {
 };
 
 loadState();
+const varietyRepair = rebalanceMealVariety();
+if (varietyRepair.swaps) save();
 applyTheme();
 
 export function rerender() {
@@ -67,6 +71,12 @@ window.SpesaSmart = { goTo, rerender, state };
 
 goTo(state.ui.view || 'dashboard');
 initUpdater();
+initPrepNotifications();
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (ev) => {
+    if (ev.data?.type === 'OPEN_VIEW' && ev.data.view) goTo(ev.data.view);
+  });
+}
 
 // Il piè di pagina mostra la versione realmente in esecuzione, e segnala se il
 // server ne ha una più recente (in quel caso l'updater sta già ricaricando).

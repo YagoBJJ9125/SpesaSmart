@@ -336,13 +336,25 @@ html[data-theme="dark"] .left-note{background:rgba(0,0,0,.18)}
 
 /* ---------- Recipe modal ---------- */
 .modal-backdrop{position:fixed;inset:0;background:rgba(10,18,13,.5);backdrop-filter:blur(2px);display:flex;align-items:flex-end;justify-content:center;z-index:100;animation:fadein .15s ease}
-.modal{background:var(--surface);border-radius:20px 20px 0 0;padding:18px;max-width:560px;width:100%;max-height:88vh;overflow:auto;box-shadow:var(--shadow-lg)}
+.modal{background:var(--surface);border-radius:20px 20px 0 0;padding:18px;max-width:560px;width:100%;max-height:88vh;overflow:auto;box-shadow:var(--shadow-lg);position:relative}
 @media (min-width:700px){.modal-backdrop{align-items:center}.modal{border-radius:20px;margin:20px}}
 .modal h3{margin-top:0}
+.modal-close{position:sticky;top:0;float:right;z-index:2;width:36px;height:36px;margin:-6px -6px 4px 10px;border:1px solid var(--border);border-radius:50%;background:var(--surface-2);color:var(--text);font-size:1.45rem;line-height:1;cursor:pointer;box-shadow:var(--shadow-sm)}
+.modal-close:hover{background:var(--border)}
 .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
 .modal-body{font-size:.88rem;line-height:1.5}
 .modal ol{padding-left:20px;margin:8px 0}
 .modal ol li{margin:4px 0}
+
+.ingredient-toolbar{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(130px,.8fr);gap:8px;margin-bottom:8px}
+.ingredient-toolbar .field{margin:0}
+.qty-stepper{display:flex;align-items:center;gap:5px}
+.qty-stepper input,.qty-stepper select{min-width:0;text-align:center}
+.stock-preview{font-size:.72rem;margin-top:3px;color:var(--text-muted)}
+.stock-preview strong{color:var(--text)}
+.stock-preview.low strong{color:var(--warn)}
+.variety-warning{border-left:3px solid var(--warn);padding:6px 8px;border-radius:7px;background:var(--warn-soft);font-size:.74rem}
+@media (max-width:520px){.ingredient-toolbar{grid-template-columns:1fr}.add-product-form{align-items:stretch}.qty-stepper{width:100%}}
 
 /* ---------- Shopping ---------- */
 .budget-hero{border-radius:var(--radius-lg);padding:16px;background:linear-gradient(135deg,var(--accent-soft),var(--surface));border:1px solid var(--border)}
