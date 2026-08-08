@@ -7,6 +7,9 @@ import { SUB_GROUPS } from '../data/products.js';
 import { HOUSEHOLD_ITEMS } from '../data/household.js';
 import { shelfLifeDays, KEEP_TIPS } from '../data/leftovers.js';
 import { todayISO, addDays, daysBetween, weekdayName, weekdayIndex } from '../core/dom.js';
+import {
+  cloneCourses, recipeIngredientTotals, recipeInstructions, withRecipeCourses,
+} from './recipe-structure.js';
 
 export { MEAL_SLOTS };
 
@@ -106,6 +109,12 @@ export function invalidateShoppingPlan(weeks) {
     const week = Math.round(+week0 || 0);
     if (week < 1 || week > 4) continue;
     let changed = false;
+    // Prima di eliminare la vecchia checklist, salva nel ledger i metadati che
+    // nelle prime v15 vivevano soltanto in status/packOverrides. Dopo questo
+    // punto un cambio catalogo non potra piu reinterpretare l'acquisto.
+    for (const [key, status] of Object.entries(state.shoppingStatus?.[week] || {})) {
+      if (status === 'bought' && key.startsWith('p:')) freezeLegacyPurchaseLine(week, key, key.slice(2));
+    }
     for (const bucket of [state.shoppingStatus?.[week], state.packOverrides?.[week]]) {
       if (!bucket) continue;
       for (const key of Object.keys(bucket)) {
@@ -115,11 +124,10 @@ export function invalidateShoppingPlan(weeks) {
       }
     }
     let trip = state.shoppingTrips?.[week];
-    if (trip?.confirmedAt) {
-      trip.previousConfirmedAt = trip.confirmedAt;
-      trip.confirmedAt = null;
-      changed = true;
-    }
+    // La conferma del pagamento e la validita della copertura sono due fatti
+    // diversi. Un nuovo piano richiede una riverifica, ma non puo cancellare
+    // data o importo di una spesa gia effettuata.
+    if (trip?.confirmedAt) changed = true;
     if (changed) {
       if (!state.shoppingTrips) state.shoppingTrips = {};
       if (!trip) {
@@ -130,6 +138,7 @@ export function invalidateShoppingPlan(weeks) {
         };
       }
       trip.needsRecheck = true;
+      trip.coverageCheckedAt = null;
     }
     if (changed) touched.push(week);
   }
@@ -142,15 +151,19 @@ export function mealRecipe(dayIdx, slot, person) {
   return m ? state.recipes[m.recipe] || null : null;
 }
 
+function scaledRecipeIngredients(recipe, slot, person) {
+  if (!recipe) return {};
+  const base = recipeNutrition(recipe, 1).kcal;
+  const scale = slotScale(person, slot, base);
+  const out = {};
+  for (const [pid, q] of Object.entries(recipeIngredientTotals(recipe))) out[pid] = Math.round(q * scale);
+  return out;
+}
+
 // Ingredienti di un pasto con scala kcal applicata: {pid: qty}
 export function mealIngredients(dayIdx, slot, person) {
   const r = mealRecipe(dayIdx, slot, person);
-  if (!r) return {};
-  const base = recipeNutrition(r, 1).kcal;
-  const scale = slotScale(person, slot, base);
-  const out = {};
-  for (const [pid, q] of Object.entries(r.ingredients)) out[pid] = Math.round(q * scale);
-  return out;
+  return scaledRecipeIngredients(r, slot, person);
 }
 
 export function mealKcal(dayIdx, slot, person) {
@@ -208,13 +221,45 @@ const VARIETY_PROTEIN_IDS = new Set([
 const VARIETY_VEGETABLE_IDS = new Set(['peppers', 'eggplant', 'broccoli', 'cauliflower', 'zucchini']);
 const MAIN_SLOTS = ['lunch', 'dinner'];
 
+const FOOD_SEMANTIC_RULES = [
+  ['chicken', /pollo|chicken/i], ['turkey', /tacchin|turkey/i], ['eggs', /\buov|\begg/i],
+  ['tuna', /tonno|tuna/i], ['mackerel', /sgombr|mackerel/i], ['sardines', /sardin/i], ['salmon', /salmon/i],
+  ['chickpeas', /cec[ih]|chickpea/i], ['lentils', /lenticch|lentil/i], ['beans', /fagiol|bean/i],
+  ['peppers', /peperon|pepper/i], ['eggplant', /melanz|eggplant/i], ['broccoli', /broccol/i],
+  ['cauliflower', /cavolfior|cauliflower/i], ['zucchini', /zucchin|courgett/i],
+];
+
+// Collega anche un alimento creato manualmente alle regole condivise usando
+// nome/categoria. Se non esiste un equivalente noto, proteine e verdure manuali
+// mantengono comunque il proprio pid come marcatore anti-ripetizione.
+export function foodSemanticId(pid) {
+  if (pid === 'eggs' || VARIETY_PROTEIN_IDS.has(pid) || VARIETY_VEGETABLE_IDS.has(pid)) return pid;
+  const p = product(pid);
+  if (!p) return null;
+  const text = `${p.name || ''} ${p.category || ''}`;
+  const known = FOOD_SEMANTIC_RULES.find(([, re]) => re.test(text));
+  if (known) return known[0];
+  if (/carne|pesce|legum|protein|verdura/i.test(p.category || '')) return pid;
+  return null;
+}
+
 export function mainMealIngredients(recipe) {
   if (!recipe) return [];
-  return Object.entries(recipe.ingredients || {})
-    .filter(([pid, qty]) => pid === 'eggs' ? +qty >= 1
-      : VARIETY_PROTEIN_IDS.has(pid) ? +qty >= 50
-      : VARIETY_VEGETABLE_IDS.has(pid) && +qty >= 150)
-    .map(([pid]) => pid);
+  return Object.entries(recipeIngredientTotals(recipe))
+    .map(([pid, qty]) => ({ pid, qty: +qty, semantic: foodSemanticId(pid), p: product(pid) }))
+    .filter(x => {
+      if (!x.semantic) return false;
+      if (x.semantic === 'eggs') return x.qty >= 1;
+      if (VARIETY_PROTEIN_IDS.has(x.semantic) || /carne|pesce|legum|protein/i.test(x.p?.category || '')) return x.qty >= 50;
+      if (VARIETY_VEGETABLE_IDS.has(x.semantic) || /verdura/i.test(x.p?.category || '')) return x.qty >= 150;
+      return false;
+    })
+    .map(x => x.semantic);
+}
+
+function semanticIngredientName(recipe, semantic) {
+  const actualPid = Object.keys(recipeIngredientTotals(recipe)).find(pid => foodSemanticId(pid) === semantic);
+  return product(actualPid)?.name || product(semantic)?.name || semantic;
 }
 
 function varietyContextRecipe(dayIdx, slot, person, now = new Date()) {
@@ -247,7 +292,7 @@ export function mealVarietyConflict(dayIdx, slot, person, recipeOrId, ignore = n
       dayIdx: ctx.dayIdx,
       slot: ctx.slot,
       recipe: other,
-      products: repeated.map(pid => product(pid)?.name || pid),
+      products: repeated.map(pid => semanticIngredientName(candidate, pid)),
     };
   }
   return null;
@@ -420,59 +465,349 @@ export function weekCoverage(week) {
 }
 
 // --- formato e prezzo reali della riga --------------------------------------
+// Il denaro viene sempre contato in centesimi. `shoppingStatus` descrive soltanto
+// la checklist corrente; lo storico pagato vive in `purchaseLog` e non dipende
+// piu dal fatto che una riga sia ancora necessaria nel piano di oggi.
+function moneyCents(value) {
+  const n = +value;
+  return Number.isFinite(n) ? Math.round(n * 100) : 0;
+}
+
+function centsMoney(value) { return Math.round(+value || 0) / 100; }
+function lineTotalCents(packs, price) { return Math.round((+packs || 0) * moneyCents(price)); }
+function storedNumber(value) { return value !== null && value !== undefined && value !== '' && Number.isFinite(+value); }
+
+function purchaseLineCents(line) {
+  return storedNumber(line?.totalCents) ? Math.round(+line.totalCents) : moneyCents(line?.cost);
+}
+
+function purchaseId(prefix = 'buy') {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function foodPurchaseLines(week) {
+  return (state.purchaseLog || []).filter(line => +line.week === +week && line.category !== 'household');
+}
+
+function legacyBoughtCandidates(week, pid) {
+  const status = state.shoppingStatus?.[week] || {};
+  const candidates = [];
+  const planKey = `p:${pid}`;
+  if (status[planKey] === 'bought') candidates.push({
+    key: planKey,
+    packs: legacyPacksForRow(week, planKey),
+    override: state.rowOverrides?.[week]?.[planKey] || {},
+  });
+  for (const manual of state.manualPurchases || []) {
+    if (+manual.week !== +week || manual.pid !== pid) continue;
+    const key = `m:${manual.id}`;
+    if (status[key] !== 'bought' && manual.status !== 'bought') continue;
+    candidates.push({
+      key,
+      packs: +manual.packs > 0 ? +manual.packs : null,
+      override: state.rowOverrides?.[week]?.[key] || {},
+    });
+  }
+  return candidates;
+}
+
+function exactLegacyMatch(candidate, line) {
+  let constrained = false;
+  if (candidate.packs > 0 && +line.packs > 0) {
+    constrained = true;
+    if (Math.abs(+line.packs - candidate.packs) > 1e-9) return false;
+  }
+  if (candidate.packs > 0 && +candidate.override.packQty > 0) {
+    constrained = true;
+    if (Math.round(+line.qty || 0) !== Math.round(candidate.packs * +candidate.override.packQty)) return false;
+  }
+  if (candidate.packs > 0 && storedNumber(candidate.override.price)) {
+    constrained = true;
+    if (purchaseLineCents(line) !== lineTotalCents(candidate.packs, +candidate.override.price)) return false;
+  }
+  return constrained;
+}
+
+// Abbina in una sola passata tutte le vecchie righe dello stesso prodotto.
+// Prima usa soltanto match realmente univoci; poi, se il numero residuo coincide,
+// applica l'ordine storico piano -> manuali e l'ordine del purchaseLog. Se i
+// conteggi non tornano, lascia i log intatti invece di indovinare.
+function claimLegacyPurchaseLines(week, pid) {
+  const lines = foodPurchaseLines(week);
+  let legacy = lines.filter(line => !line.rowKey && line.pid === pid && !line.adjustmentOf && !line.reversedAt);
+  let candidates = legacyBoughtCandidates(week, pid)
+    .filter(candidate => !lines.some(line => line.rowKey === candidate.key && !line.adjustmentOf && !line.reversedAt));
+  if (!legacy.length || !candidates.length) return;
+
+  let progress = true;
+  while (progress) {
+    progress = false;
+    const matchesByCandidate = new Map(candidates.map(candidate => [candidate.key, legacy.filter(line => exactLegacyMatch(candidate, line))]));
+    for (const candidate of [...candidates]) {
+      const matches = matchesByCandidate.get(candidate.key) || [];
+      if (matches.length !== 1) continue;
+      const line = matches[0];
+      const claimedBy = candidates.filter(other => (matchesByCandidate.get(other.key) || []).includes(line));
+      if (claimedBy.length !== 1) continue;
+      upgradePurchaseIdentity(line, week, candidate.key);
+      candidates = candidates.filter(item => item !== candidate);
+      legacy = legacy.filter(item => item !== line);
+      progress = true;
+      break;
+    }
+  }
+
+  if (candidates.length !== legacy.length) return;
+  candidates.forEach((candidate, index) => upgradePurchaseIdentity(legacy[index], week, candidate.key));
+}
+
+function directPurchaseLine(week, key, pid, qty = null) {
+  const lines = foodPurchaseLines(week);
+  let direct = [...lines].reverse().find(line => line.rowKey === key
+    && !line.adjustmentOf && !line.reversedAt && purchaseLineCents(line) >= 0);
+  if (direct) return direct;
+  claimLegacyPurchaseLines(week, pid);
+  direct = [...lines].reverse().find(line => line.rowKey === key
+    && !line.adjustmentOf && !line.reversedAt && purchaseLineCents(line) >= 0);
+  return direct || null;
+}
+
+function boughtPurchaseMutationPreflight(week, key, pid) {
+  if ((state.shoppingStatus?.[week] || {})[key] !== 'bought') return { ok: true, line: null };
+  const line = directPurchaseLine(week, key, pid);
+  if (line) return { ok: true, line };
+  return {
+    ok: false,
+    code: 'legacy-ambiguous',
+    reason: 'Lo storico di questo acquisto non identifica una riga univoca. Verifica il vecchio scontrino prima di modificarlo.',
+  };
+}
+
+function upgradePurchaseIdentity(line, week, key) {
+  if (!line) return null;
+  if (!line.id) line.id = purchaseId('legacy');
+  if (!line.rowKey) line.rowKey = key;
+  if (!storedNumber(line.totalCents)) line.totalCents = purchaseLineCents(line);
+  if (!line.category) line.category = 'food';
+  if (!line.week) line.week = week;
+  return line;
+}
+
+function legacyPacksForRow(week, key) {
+  if (key.startsWith('m:')) {
+    const manual = (state.manualPurchases || []).find(item => `m:${item.id}` === key && +item.week === +week);
+    return +manual?.packs > 0 ? +manual.packs : null;
+  }
+  const packs = state.packOverrides?.[week]?.[key];
+  return +packs > 0 ? +packs : null;
+}
+
+// Le entry create dalle prime versioni v15 avevano soltanto pid, qty e cost.
+// Prima di consultare il catalogo corrente congeliamo il loro formato storico:
+// qty/cost sono fatti autorevoli, mentre il numero di confezioni arriva dallo
+// stato della vecchia checklist (packOverrides o acquisto manuale).
+function freezeLegacyPurchaseLine(week, key, pid) {
+  const lines = foodPurchaseLines(week);
+  let line = [...lines].reverse().find(item => item.rowKey === key
+    && !item.adjustmentOf && !item.reversedAt && purchaseLineCents(item) >= 0);
+  const packsHint = legacyPacksForRow(week, key);
+  const overridePackQty = +(state.rowOverrides?.[week]?.[key]?.packQty || 0);
+
+  if (!line) {
+    claimLegacyPurchaseLines(week, pid);
+    line = [...lines].reverse().find(item => item.rowKey === key
+      && !item.adjustmentOf && !item.reversedAt && purchaseLineCents(item) >= 0);
+    if (!line) return null;
+  }
+
+  upgradePurchaseIdentity(line, week, key);
+  const qty = Math.max(0, Math.round(+line.qty || 0));
+  const totalCents = purchaseLineCents(line);
+  let packs = +line.packs > 0 ? +line.packs : packsHint;
+  let packQty = +line.packQty > 0 ? +line.packQty : null;
+  if (!(packs > 0) && overridePackQty > 0 && qty > 0) packs = qty / overridePackQty;
+  if (!(packs > 0)) packs = 1;
+  if (!(packQty > 0) && qty > 0) packQty = qty / packs;
+  if (!(packQty > 0) && overridePackQty > 0) packQty = overridePackQty;
+  if (!(packQty > 0)) return line; // dati insufficienti: non inventare un formato dal catalogo
+
+  line.qty = qty;
+  line.packs = packs;
+  line.packQty = packQty;
+  line.totalCents = totalCents;
+  line.cost = centsMoney(totalCents);
+  if (!storedNumber(line.unitPriceCents)) line.unitPriceCents = Math.round(totalCents / packs);
+  if (!line.tripId) line.tripId = purchaseTripId(week);
+  if (!line.source) line.source = key.startsWith('m:') ? 'manual' : 'plan';
+  if (!line.legacyFrozenAt) line.legacyFrozenAt = new Date().toISOString();
+  return line;
+}
+
+function purchaseTripId(week) {
+  const trip = state.shoppingTrips?.[week];
+  const date = trip?.date || weekStartISO(week);
+  return trip?.id || `trip_${date}_${week}`;
+}
+
+function recordPurchaseLine(week, key, row) {
+  if (!state.purchaseLog) state.purchaseLog = [];
+  const totalCents = lineTotalCents(row.packs, row.price);
+  const trip = shoppingTrip(week);
+  const line = {
+    id: purchaseId(), rowKey: key, tripId: purchaseTripId(week),
+    category: 'food', source: row.kind || 'plan',
+    pid: row.pid, qty: Math.round(row.packs * row.packQty),
+    packs: row.packs, packQty: row.packQty,
+    unitPriceCents: moneyCents(row.price), totalCents,
+    cost: centsMoney(totalCents), at: trip.date || todayISO(),
+    createdAt: new Date().toISOString(), week,
+  };
+  state.purchaseLog.push(line);
+  return line;
+}
+
+function updatePurchaseLine(week, key, row, packs, packQty, price, reason) {
+  const oldQty = Math.round(row.packs * row.packQty);
+  const line = upgradePurchaseIdentity(directPurchaseLine(week, key, row.pid, oldQty), week, key);
+  if (!line) return null; // non inventiamo euro da una semplice quantita in dispensa
+  if (!line.revisions) line.revisions = [];
+  line.revisions.push({
+    at: new Date().toISOString(), reason,
+    qty: Math.round(+line.qty || 0), packs: +line.packs || 0,
+    packQty: +line.packQty || 0, unitPriceCents: storedNumber(line.unitPriceCents) ? +line.unitPriceCents : null,
+    totalCents: purchaseLineCents(line),
+  });
+  const totalCents = lineTotalCents(packs, price);
+  line.qty = Math.round(packs * packQty);
+  line.packs = packs;
+  line.packQty = packQty;
+  line.unitPriceCents = moneyCents(price);
+  line.totalCents = totalCents;
+  line.cost = centsMoney(totalCents);
+  return line;
+}
+
+function reversePurchaseLine(week, key, row) {
+  const qtyHint = Math.round(row.packs * row.packQty);
+  const line = upgradePurchaseIdentity(directPurchaseLine(week, key, row.pid, qtyHint), week, key);
+  if (!line) return { qty: qtyHint, line: null };
+  const totalCents = purchaseLineCents(line);
+  const qty = Math.round(+line.qty || qtyHint);
+  line.reversedAt = new Date().toISOString();
+  const adjustment = {
+    id: purchaseId('adj'), rowKey: key, tripId: line.tripId || purchaseTripId(week),
+    category: 'food', source: 'reversal', adjustmentOf: line.id,
+    pid: row.pid, qty: -qty, packs: -(+line.packs || row.packs),
+    packQty: +line.packQty || row.packQty,
+    unitPriceCents: storedNumber(line.unitPriceCents) ? +line.unitPriceCents : moneyCents(row.price),
+    totalCents: -totalCents, cost: centsMoney(-totalCents),
+    at: todayISO(), createdAt: new Date().toISOString(), week,
+  };
+  state.purchaseLog.push(adjustment);
+  return { qty, line: adjustment };
+}
+
+export function purchaseLedgerSummary(week) {
+  const lines = foodPurchaseLines(week);
+  const actualCents = lines.reduce((sum, line) => sum + purchaseLineCents(line), 0);
+  return { lines, actualCents, actual: centsMoney(actualCents) };
+}
+
+export function foodBudgetStatus(projected, target = state.settings.budget, ceiling = state.settings.budgetMax || 100) {
+  const targetCents = Math.max(0, moneyCents(target));
+  const maxCents = Math.max(targetCents, moneyCents(ceiling));
+  const projectedCents = moneyCents(projected);
+  const band = projectedCents <= targetCents ? 'ok' : projectedCents <= maxCents ? 'warn' : 'danger';
+  return {
+    band,
+    target: centsMoney(targetCents), max: centsMoney(maxCents), projected: centsMoney(projectedCents),
+    overTarget: centsMoney(Math.max(0, projectedCents - targetCents)),
+    overMax: centsMoney(Math.max(0, projectedCents - maxCents)),
+    targetHeadroom: centsMoney(targetCents - projectedCents),
+    maxHeadroom: centsMoney(maxCents - projectedCents),
+  };
+}
+
 // Al supermercato la confezione trovata non coincide quasi mai con quella di listino
 // (500 g invece di 1 kg, offerta a 1,19 invece di 1,49): l'override vale per la singola
 // settimana e per la singola riga, il catalogo resta intatto.
 export function rowUnit(week, key, p) {
   const ov = (state.rowOverrides?.[week] || {})[key] || {};
-  const packQty = ov.packQty > 0 ? ov.packQty : p.packQty;
-  const price = typeof ov.price === 'number' && ov.price >= 0 ? ov.price : p.price;
-  return { packQty, price, custom: ov.packQty > 0 || typeof ov.price === 'number' };
+  const bought = (state.shoppingStatus?.[week] || {})[key] === 'bought';
+  const logged = bought ? freezeLegacyPurchaseLine(week, key, p.id) : null;
+  const loggedPackQty = +logged?.packQty > 0 ? +logged.packQty : null;
+  const loggedPrice = storedNumber(logged?.unitPriceCents) ? +logged.unitPriceCents / 100 : null;
+  const packQty = ov.packQty > 0 ? ov.packQty : (loggedPackQty || p.packQty);
+  const price = typeof ov.price === 'number' && ov.price >= 0 ? ov.price : (loggedPrice ?? p.price);
+  const custom = ov.packQty > 0 || typeof ov.price === 'number'
+    || (bought && ((loggedPackQty && loggedPackQty !== p.packQty) || (loggedPrice !== null && loggedPrice !== p.price)));
+  return { packQty, price, priceKnown: !!logged || typeof ov.price === 'number' || p.priceKnown !== false, custom };
 }
 
 // Aggiorna formato/prezzo di una riga. Se la riga è già segnata come acquistata,
 // storna dalla dispensa la vecchia quantità e rimette quella nuova.
 export function setRowUnit(week, key, patch) {
   const row = shoppingRows(week).find(r => r.key === key);
-  if (!row) return;
+  if (!row) return { ok: false, code: 'row', reason: 'Riga spesa non trovata.' };
   const wasBought = (state.shoppingStatus[week] || {})[key] === 'bought';
-  if (wasBought) addStock(row.pid, -row.packs * row.packQty);
+  const preflight = boughtPurchaseMutationPreflight(week, key, row.pid);
+  if (!preflight.ok) return preflight;
+  const historicalLine = preflight.line;
+  const basePackQty = +historicalLine?.packQty > 0 ? +historicalLine.packQty : row.p.packQty;
+  const basePrice = storedNumber(historicalLine?.unitPriceCents) ? +historicalLine.unitPriceCents / 100 : row.p.price;
 
   if (!state.rowOverrides) state.rowOverrides = {};
   if (!state.rowOverrides[week]) state.rowOverrides[week] = {};
+  const hadOverride = Object.prototype.hasOwnProperty.call(state.rowOverrides[week], key);
+  const previousOverride = hadOverride ? { ...state.rowOverrides[week][key] } : null;
   const cur = { ...(state.rowOverrides[week][key] || {}) };
   if (patch.packQty !== undefined) {
     const v = Math.round(+patch.packQty || 0);
-    if (v > 0 && v !== row.p.packQty) cur.packQty = v; else delete cur.packQty;
+    if (v > 0 && v !== basePackQty) cur.packQty = v; else delete cur.packQty;
   }
   if (patch.price !== undefined) {
     const v = Math.round((+patch.price || 0) * 100) / 100;
-    if (v >= 0 && v !== row.p.price) cur.price = v; else delete cur.price;
+    if (v >= 0 && v !== basePrice) cur.price = v; else delete cur.price;
   }
   if (Object.keys(cur).length) state.rowOverrides[week][key] = cur;
   else delete state.rowOverrides[week][key];
 
   if (wasBought) {
     const u = rowUnit(week, key, row.p);
-    addStock(row.pid, row.packs * u.packQty);
-    const log = state.purchaseLog.filter(l => l.pid === row.pid && l.week === week).pop();
-    if (log) { log.qty = row.packs * u.packQty; log.cost = +(row.packs * u.price).toFixed(2); }
+    const oldQty = Math.round(row.packs * row.packQty);
+    const newQty = Math.round(row.packs * u.packQty);
+    const delta = newQty - oldQty;
+    if (delta < 0 && (state.pantry[row.pid] || 0) < -delta) {
+      if (hadOverride) state.rowOverrides[week][key] = previousOverride;
+      else delete state.rowOverrides[week][key];
+      return { ok: false, code: 'stock-used', reason: 'Non puoi ridurre la quantita acquistata: una parte risulta gia consumata.' };
+    }
+    if (delta) addStock(row.pid, delta);
+    updatePurchaseLine(week, key, row, row.packs, u.packQty, u.price, 'formato/prezzo corretto');
+    reopenFoodResidual(week, key, row.pid, row.kind);
   }
+  return { ok: true };
 }
 
 export function resetRowUnit(week, key) {
-  setRowUnit(week, key, { packQty: 0, price: -1 });
+  const row = shoppingRows(week).find(r => r.key === key);
+  if (!row) return { ok: false, code: 'row', reason: 'Riga spesa non trovata.' };
+  if ((state.shoppingStatus[week] || {})[key] === 'bought') {
+    return setRowUnit(week, key, { packQty: row.p.packQty, price: row.p.price });
+  }
+  return setRowUnit(week, key, { packQty: 0, price: -1 });
 }
 
 // Promuove formato/prezzo della riga a valore di catalogo: utile quando il cambiamento è stabile
 // (il pane è passato stabilmente a 1,60 €) e non un'offerta della settimana.
 export function saveRowUnitAsDefault(week, key) {
   const row = shoppingRows(week).find(r => r.key === key);
-  if (!row) return;
+  if (!row) return { ok: false, code: 'row', reason: 'Riga spesa non trovata.' };
   const p = state.products.find(x => x.id === row.pid);
   if (!p) return;
   p.packQty = row.packQty;
   p.price = row.price;
+  p.priceKnown = true;
   if (state.rowOverrides?.[week]) delete state.rowOverrides[week][key];
 }
 
@@ -503,20 +838,22 @@ export function shoppingRows(week) {
     if (!p) continue;
     const key = 'p:' + pid;
     const u = rowUnit(week, key, p);
+    const logged = statusW[key] === 'bought' ? directPurchaseLine(week, key, pid) : null;
     const have = state.pantry[pid] || 0;
     const missing = Math.max(0, info.need - have);
     let packs = missing > 0 ? Math.ceil(missing / u.packQty) : 0;
-    if (packsW[key] !== undefined) packs = packsW[key];
-    else if (statusW[key] === 'bought') {
-      const logged = state.purchaseLog.filter(x => x.week === week && x.pid === pid).pop();
-      if (logged?.qty > 0) packs = logged.qty / u.packQty;
-    }
+    if (statusW[key] === 'bought' && +logged?.packs > 0) packs = +logged.packs;
+    else if (packsW[key] !== undefined) packs = packsW[key];
+    else if (statusW[key] === 'bought' && logged?.qty > 0) packs = logged.qty / u.packQty;
     if (info.need > 0 || packs > 0) {
+      const frozen = statusW[key] === 'bought' && logged && Math.abs((+logged.packs || packs) - packs) < 1e-9;
       rows.push({
         key, pid, p,
-        packQty: u.packQty, price: u.price, customUnit: u.custom,
+        packQty: u.packQty, price: u.price, priceKnown: u.priceKnown, customUnit: u.custom,
         need: Math.round(info.need), have: Math.round(have), missing: Math.round(missing),
-        packs, qty: Math.round(packs * u.packQty), cost: +(packs * u.price).toFixed(2),
+        packs,
+        qty: frozen && Number.isFinite(+logged.qty) ? Math.round(+logged.qty) : Math.round(packs * u.packQty),
+        cost: frozen ? centsMoney(purchaseLineCents(logged)) : centsMoney(lineTotalCents(packs, u.price)),
         status: statusW[key] || (missing <= 0 ? 'pantry' : 'todo'),
         substitutedFrom: [...info.from],
         subGroup: p.sub ? SUB_GROUPS[p.sub] : null,
@@ -530,10 +867,15 @@ export function shoppingRows(week) {
     if (!p) continue;
     const key = 'm:' + m.id;
     const u = rowUnit(week, key, p);
+    const logged = statusW[key] === 'bought' ? directPurchaseLine(week, key, m.pid) : null;
+    const packs = statusW[key] === 'bought' && +logged?.packs > 0 ? +logged.packs : m.packs;
+    const frozen = statusW[key] === 'bought' && logged && Math.abs((+logged.packs || packs) - packs) < 1e-9;
     rows.push({
       key, pid: m.pid, p, need: 0, have: state.pantry[m.pid] || 0, missing: 0,
-      packQty: u.packQty, price: u.price, customUnit: u.custom,
-      packs: m.packs, qty: Math.round(m.packs * u.packQty), cost: +(m.packs * u.price).toFixed(2),
+      packQty: u.packQty, price: u.price, priceKnown: u.priceKnown, customUnit: u.custom,
+      packs,
+      qty: frozen && Number.isFinite(+logged.qty) ? Math.round(+logged.qty) : Math.round(packs * u.packQty),
+      cost: frozen ? centsMoney(purchaseLineCents(logged)) : centsMoney(lineTotalCents(packs, u.price)),
       status: statusW[key] || m.status || 'todo',
       substitutedFrom: [], subGroup: p.sub ? SUB_GROUPS[p.sub] : null, kind: 'manual',
     });
@@ -612,13 +954,14 @@ export function setRowStatus(week, key, status) {
   const row = shoppingRows(week).find(r => r.key === key);
   const prev = (state.shoppingStatus[week] || {})[key];
   if (!state.shoppingStatus[week]) state.shoppingStatus[week] = {};
-  state.shoppingStatus[week][key] = status;
-  if (!row || row.kind === 'household') return;
+  if (!row || row.kind === 'household') return { ok: false, code: 'row', reason: 'Riga spesa non trovata.' };
 
   const qty = row.packs * row.packQty;
   if (status === 'bought' && prev !== 'bought') {
+    if (row.priceKnown === false) return { ok: false, code: 'price-unknown', reason: 'Inserisci il prezzo reale prima di segnare il prodotto come acquistato.' };
+    state.shoppingStatus[week][key] = status;
     addStock(row.pid, qty);
-    state.purchaseLog.push({ pid: row.pid, qty, cost: row.cost, at: todayISO(), week });
+    recordPurchaseLine(week, key, row);
     // Congela le confezioni acquistate: senza questo la riga, vedendo la dispensa ora piena,
     // ricalcolerebbe 0 confezioni e il suo costo sparirebbe dal totale della settimana.
     if (row.kind !== 'manual') {
@@ -626,20 +969,47 @@ export function setRowStatus(week, key, status) {
       state.packOverrides[week][key] = row.packs;
     }
   } else if (prev === 'bought' && status !== 'bought') {
-    addStock(row.pid, -qty);
-    const i = state.purchaseLog.map((p, idx) => ({ ...p, idx })).filter(p => p.pid === row.pid && p.week === week && p.qty === qty).pop();
-    if (i) state.purchaseLog.splice(i.idx, 1);
+    const preflight = boughtPurchaseMutationPreflight(week, key, row.pid);
+    if (!preflight.ok) return preflight;
+    const line = preflight.line;
+    const boughtQty = Math.round(+line?.qty || qty);
+    if ((state.pantry[row.pid] || 0) < boughtQty) {
+      return { ok: false, code: 'stock-used', reason: 'Non puoi annullare questo acquisto: una parte risulta gia consumata.' };
+    }
+    state.shoppingStatus[week][key] = status;
+    const reversed = reversePurchaseLine(week, key, row);
+    addStock(row.pid, -reversed.qty);
     // torna al calcolo automatico del fabbisogno
     if (row.kind !== 'manual' && state.packOverrides[week]) delete state.packOverrides[week][key];
+  } else state.shoppingStatus[week][key] = status;
+  return { ok: true };
+}
+
+function reopenFoodResidual(week, key, pid, kind) {
+  if (kind === 'manual') {
+    const row = shoppingRows(week).find(r => r.key === key);
+    if (row && row.packs <= 0) state.shoppingStatus[week][key] = 'todo';
+    return;
   }
+  const current = shoppingRows(week).find(r => r.key === key);
+  if (!current || current.missing <= 0) return;
+  state.shoppingStatus[week][key] = 'todo';
+  if (state.packOverrides[week]) delete state.packOverrides[week][key];
 }
 
 export function setRowPacks(week, key, packs) {
   const wasBought = (state.shoppingStatus[week] || {})[key] === 'bought';
   const row = shoppingRows(week).find(r => r.key === key);
-  if (!row) return;
+  if (!row) return { ok: false, code: 'row', reason: 'Riga spesa non trovata.' };
+  const preflight = boughtPurchaseMutationPreflight(week, key, row.pid);
+  if (!preflight.ok) return preflight;
   packs = Math.max(0, Math.round((+packs || 0) * 100) / 100); // mezze confezioni ammesse
-  if (wasBought) addStock(row.pid, -row.packs * row.packQty); // storna vecchia quantità
+  const oldQty = Math.round(row.packs * row.packQty);
+  const newQty = Math.round(packs * row.packQty);
+  const delta = newQty - oldQty;
+  if (wasBought && delta < 0 && (state.pantry[row.pid] || 0) < -delta) {
+    return { ok: false, code: 'stock-used', reason: 'Non puoi ridurre la quantita acquistata: una parte risulta gia consumata.' };
+  }
   if (key.startsWith('m:')) {
     const m = state.manualPurchases.find(x => 'm:' + x.id === key);
     if (m) m.packs = packs;
@@ -647,15 +1017,20 @@ export function setRowPacks(week, key, packs) {
     if (!state.packOverrides[week]) state.packOverrides[week] = {};
     state.packOverrides[week][key] = packs;
   }
-  if (wasBought) addStock(row.pid, packs * row.packQty);
+  if (wasBought) {
+    if (delta) addStock(row.pid, delta);
+    updatePurchaseLine(week, key, row, packs, row.packQty, row.price, 'quantita corretta');
+    reopenFoodResidual(week, key, row.pid, row.kind);
+  }
+  return { ok: true };
 }
 
 // Imposta direttamente la quantità totale comprata (es. 500 g) invece del numero di confezioni.
 export function setRowQty(week, key, qty) {
   const row = shoppingRows(week).find(r => r.key === key);
-  if (!row) return;
+  if (!row) return { ok: false, code: 'row', reason: 'Riga spesa non trovata.' };
   const packQty = row.packQty || 1;
-  setRowPacks(week, key, Math.max(0, (+qty || 0)) / packQty);
+  return setRowPacks(week, key, Math.max(0, (+qty || 0)) / packQty);
 }
 
 export function addManualPurchase(week, pid, packs) {
@@ -667,17 +1042,30 @@ export function addManualPurchase(week, pid, packs) {
 
 export function removeManualPurchase(id) {
   const idx = state.manualPurchases.findIndex(m => m.id === id);
-  if (idx < 0) return;
+  if (idx < 0) return { ok: false, code: 'row', reason: 'Acquisto manuale non trovato.' };
   const m = state.manualPurchases[idx];
   const key = 'm:' + id;
   const wasBought = (state.shoppingStatus[m.week] || {})[key] === 'bought';
   if (wasBought) {
+    const preflight = boughtPurchaseMutationPreflight(m.week, key, m.pid);
+    if (!preflight.ok) return preflight;
     const p = product(m.pid);
-    if (p) addStock(m.pid, -m.packs * rowUnit(m.week, key, p).packQty);
+    if (p) {
+      const u = rowUnit(m.week, key, p);
+      const row = { key, pid: m.pid, packs: m.packs, packQty: u.packQty, price: u.price, kind: 'manual' };
+      const line = preflight.line;
+      const boughtQty = Math.round(+line?.qty || m.packs * u.packQty);
+      if ((state.pantry[m.pid] || 0) < boughtQty) {
+        return { ok: false, code: 'stock-used', reason: 'Non puoi rimuovere questo acquisto: una parte risulta gia consumata.' };
+      }
+      const reversed = reversePurchaseLine(m.week, key, row);
+      addStock(m.pid, -reversed.qty);
+    }
   }
   if (state.shoppingStatus[m.week]) delete state.shoppingStatus[m.week][key];
   if (state.rowOverrides?.[m.week]) delete state.rowOverrides[m.week][key];
   state.manualPurchases.splice(idx, 1);
+  return { ok: true };
 }
 
 export function substituteProduct(week, origPid, newPid) {
@@ -707,22 +1095,25 @@ export function copyMeal(dayIdx, slot, fromPerson, toPerson) {
   if (fromPerson === toPerson) return null;
   const source = mealRecipe(dayIdx, slot, fromPerson);
   if (!source) return null;
+  if (source.courses?.some(course => Object.keys(course?.ingredients || {}).some(pid => !product(pid)))) return null;
   const clean = {};
-  for (const [pid, qty] of Object.entries(source.ingredients || {})) {
+  for (const [pid, qty] of Object.entries(recipeIngredientTotals(source))) {
     if (product(pid) && +qty > 0) clean[pid] = Math.round(+qty);
   }
   if (!Object.keys(clean).length) return null;
   const id = 'custom_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-  state.recipes[id] = {
+  let copied = {
     ...source,
     name: source.nameOverride || source.name,
     profile: toPerson,
     ingredients: clean,
-    instructions: [...(source.instructionsOverride || source.instructions || [])],
+    instructions: [...recipeInstructions(source)],
     tags: [...(source.tags || [])],
     source: `Pasto copiato dal profilo ${fromPerson}`,
     custom: true,
   };
+  if (source.courses?.length) copied = withRecipeCourses(copied, cloneCourses(source.courses));
+  state.recipes[id] = copied;
   const changed = changeMealRecipe(dayIdx, slot, toPerson, id);
   if (!changed.ok) { delete state.recipes[id]; return null; }
   return id;
@@ -779,30 +1170,41 @@ export function changeMealRecipe(dayIdx, slot, person, recipeId, now = new Date(
 // Ricetta personalizzata per un singolo pasto: nome, ingredienti e quantità decisi da te.
 // Diventa una ricetta a tutti gli effetti, quindi entra in fabbisogno, spesa, dispensa,
 // scongelamenti e valori nutrizionali come tutte le altre.
-export function saveCustomRecipe(dayIdx, slot, person, { name, ingredients, cat, time, instructions }) {
+export function saveCustomRecipe(dayIdx, slot, person, { name, ingredients, courses, cat, time, instructions }, { detailed = false } = {}) {
   const base = mealRecipe(dayIdx, slot, person);
+  const courseList = Array.isArray(courses) && courses.length ? cloneCourses(courses) : null;
+  if (courseList?.some(course => Object.keys(course.ingredients || {}).some(pid => !product(pid)))) {
+    const failure = { ok: false, code: 'product', reason: 'Una portata contiene un prodotto non presente nel catalogo.' };
+    return detailed ? failure : null;
+  }
+  const structured = courseList ? withRecipeCourses({}, courseList) : null;
   const clean = {};
-  for (const [pid, q] of Object.entries(ingredients || {})) {
+  for (const [pid, q] of Object.entries(structured?.ingredients || ingredients || {})) {
     const v = Math.round(+q || 0);
     if (product(pid) && v > 0) clean[pid] = v;
   }
-  if (!Object.keys(clean).length) return null;
+  if (!Object.keys(clean).length) {
+    const failure = { ok: false, code: 'ingredients', reason: 'La ricetta non contiene ingredienti validi.' };
+    return detailed ? failure : null;
+  }
   const id = 'custom_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-  state.recipes[id] = {
+  let custom = {
     name: (name || '').trim() || `${base?.name || 'Pasto'} (personalizzato)`,
     cat: cat || base?.cat || 'Pranzo/Cena',
     profile: person,
     time: Math.max(1, Math.round(+time || base?.time || 15)),
     ingredients: clean,
-    instructions: instructions && instructions.length ? instructions : (base?.instructions || []),
+    instructions: instructions && instructions.length ? instructions : recipeInstructions(base),
     tags: base?.tags ? [...base.tags] : [],
     storage: base?.storage || '',
     source: 'Ricetta personalizzata',
     custom: true,
   };
+  if (structured) custom = withRecipeCourses(custom, structured.courses);
+  state.recipes[id] = custom;
   const changed = changeMealRecipe(dayIdx, slot, person, id);
-  if (!changed.ok) { delete state.recipes[id]; return null; }
-  return id;
+  if (!changed.ok) { delete state.recipes[id]; return detailed ? changed : null; }
+  return detailed ? { ok: true, id, repair: changed.repair } : id;
 }
 
 // Le ricette personalizzate che nessun pasto usa più non servono a niente: via.
@@ -831,9 +1233,9 @@ export function pruneCustomRecipes() {
 // `portions` = {pid: frazione mangiata} (1 tutto, 0.5 metà, 0 avanzato tutto).
 // Quello che non mangi non viene scalato dalla dispensa: resta lì come avanzo e
 // viene riassorbito dai pasti successivi che prevedono lo stesso ingrediente.
-function mealUsage(dayIdx, slot, person, portions = null) {
+function mealUsage(dayIdx, slot, person, portions = null, ingredients = null) {
   const week = weekOfDay(dayIdx);
-  const ing = mealIngredients(dayIdx, slot, person);
+  const ing = ingredients || mealIngredients(dayIdx, slot, person);
   const used = {};
   const left = {};
   const required = {};
@@ -877,6 +1279,10 @@ function recordedPortions(dayIdx, slot, person, rec) {
 // sequenziale; questa funzione verifica invece il pasto che stai confermando ora.
 export function mealAvailability(dayIdx, slot, person, portions = null, stock = state.pantry) {
   const usage = mealUsage(dayIdx, slot, person, portions);
+  return availabilityFromUsage(usage, stock);
+}
+
+function availabilityFromUsage(usage, stock) {
   const { used, left, required, invalid } = usage;
   const missing = [];
   for (const [pid, need] of Object.entries(required)) {
@@ -887,6 +1293,20 @@ export function mealAvailability(dayIdx, slot, person, portions = null, stock = 
     }
   }
   return { ok: missing.length === 0 && invalid.length === 0, ...usage, missing };
+}
+
+// Preflight di una ricetta non ancora inserita nel piano. Se stiamo correggendo
+// un pasto gia consumato, considera anche le quantita che l'annullo atomico
+// rimettera in dispensa prima di scalare la nuova ricetta.
+export function recipeAvailability(dayIdx, slot, person, recipe, portions = null) {
+  const ingredients = scaledRecipeIngredients(recipe, slot, person);
+  const stock = { ...(state.pantry || {}) };
+  if (isConsumed(dayIdx, slot, person)) {
+    const rec = state.mealConsumption?.[mealKey(dayIdx, slot, person)];
+    for (const [pid, qty] of Object.entries(rec?.used || {})) stock[pid] = (stock[pid] || 0) + Math.max(0, Math.round(+qty || 0));
+    if (!portions) portions = recordedPortions(dayIdx, slot, person, rec);
+  }
+  return availabilityFromUsage(mealUsage(dayIdx, slot, person, portions, ingredients), stock);
 }
 
 export function consumeMeal(dayIdx, slot, person, portions = null, now = new Date()) {
@@ -1287,11 +1707,13 @@ export function shoppingTrip(week) {
   const date = t?.date || weekStartISO(week);
   return {
     week,
+    id: t?.id || `trip_${date}_${week}`,
     date,
     nextDate: t?.nextDate || addDays(date, cadence),
     confirmedAt: t?.confirmedAt || null,
     confirmed: !!t?.confirmedAt,
     needsRecheck: !!t?.needsRecheck,
+    coverageCheckedAt: t?.coverageCheckedAt || null,
     previousConfirmedAt: t?.previousConfirmedAt || null,
   };
 }
@@ -1299,7 +1721,7 @@ export function shoppingTrip(week) {
 export function setShoppingTrip(week, patch) {
   if (!state.shoppingTrips) state.shoppingTrips = {};
   const cur = shoppingTrip(week);
-  const next = { ...(state.shoppingTrips[week] || {}), date: cur.date, nextDate: cur.nextDate, confirmedAt: cur.confirmedAt, ...patch };
+  const next = { ...(state.shoppingTrips[week] || {}), id: cur.id, date: cur.date, nextDate: cur.nextDate, confirmedAt: cur.confirmedAt, ...patch };
   if (next.nextDate <= next.date) next.nextDate = addDays(next.date, state.settings.shopCadenceDays || 7);
   state.shoppingTrips[week] = next;
   return shoppingTrip(week);
@@ -1317,17 +1739,26 @@ export function tripCoverage(week) {
     const planned = toBuy[m.pid] || 0;
     return { ...m, planned: Math.round(planned), inList: planned >= m.missing };
   });
-  const spent = rows.reduce((s, r) => s + (r.status === 'bought' ? r.cost : 0), 0);
+  const ledger = purchaseLedgerSummary(week);
+  const remainingCents = rows
+    .filter(r => r.status === 'todo' && r.packs > 0)
+    .reduce((sum, r) => sum + moneyCents(r.cost), 0);
+  const projectedCents = ledger.actualCents + remainingCents;
   return {
     trip, ...rep, missing,
     pending,
-    spent: Math.round(spent * 100) / 100,
+    spent: ledger.actual,
+    actual: ledger.actual,
+    remaining: centsMoney(remainingCents),
+    projected: centsMoney(projectedCents),
     notCovered: missing.filter(m => !m.inList),
   };
 }
 
 export function confirmShoppingTrip(week) {
-  return setShoppingTrip(week, { confirmedAt: new Date().toISOString(), needsRecheck: false });
+  const at = new Date().toISOString();
+  const trip = shoppingTrip(week);
+  return setShoppingTrip(week, { confirmedAt: trip.confirmedAt || at, coverageCheckedAt: at, needsRecheck: false });
 }
 
 export function unconfirmShoppingTrip(week) {
@@ -1341,30 +1772,44 @@ export function unconfirmShoppingTrip(week) {
 export function weekTotals(week) {
   const rows = shoppingRows(week);
   const hh = householdDue(week).filter(x => x.inWeek || x.overdue);
-  const food = rows.reduce((s, r) => s + (r.status === 'pantry' ? 0 : r.cost), 0);
-  const foodBought = rows.reduce((s, r) => s + (r.status === 'bought' ? r.cost : 0), 0);
+  const ledger = purchaseLedgerSummary(week);
+  const remainingCents = rows
+    .filter(r => r.status === 'todo' && r.packs > 0)
+    .reduce((sum, r) => sum + moneyCents(r.cost), 0);
+  const projectedCents = ledger.actualCents + remainingCents;
+  const foodActual = ledger.actual;
+  const foodRemaining = centsMoney(remainingCents);
+  const foodProjected = centsMoney(projectedCents);
   const casa = hh.reduce((s, r) => s + r.cost, 0);
   const casaBought = hh.reduce((s, r) => s + (r.status === 'bought' ? r.cost : 0), 0);
 
   let carryOver = 0;
   for (const r of rows) {
-    if (r.status === 'pantry' || r.packs <= 0) continue;
+    if (r.status !== 'todo' || r.packs <= 0) continue;
     const boughtQty = r.packs * r.packQty;
     const leftover = Math.max(0, r.have + boughtQty - r.need);
-    // solo la parte di avanzo che hai effettivamente pagato questa settimana
+    // Stima della sola lista ancora da comprare: lo storico pagato non viene
+    // rivalutato usando fabbisogni o prezzi correnti.
     const paidLeftover = Math.min(boughtQty, leftover);
     carryOver += (paidLeftover / r.packQty) * r.price;
   }
 
   return {
-    food: Math.round(food * 100) / 100,
-    foodBought: Math.round(foodBought * 100) / 100,
+    // Alias compatibili: `food` e la proiezione, `foodBought` lo speso reale.
+    food: foodProjected,
+    foodBought: foodActual,
+    foodActual,
+    foodRemaining,
+    foodProjected,
+    foodActualCents: ledger.actualCents,
+    foodRemainingCents: remainingCents,
+    foodProjectedCents: projectedCents,
     casa: Math.round(casa * 100) / 100,
     casaBought: Math.round(casaBought * 100) / 100,
-    total: Math.round((food + casa) * 100) / 100,
-    totalBought: Math.round((foodBought + casaBought) * 100) / 100,
+    total: Math.round((foodProjected + casa) * 100) / 100,
+    totalBought: Math.round((foodActual + casaBought) * 100) / 100,
     carryOver: Math.round(carryOver * 100) / 100,
-    consumedValue: Math.round((food - carryOver) * 100) / 100,
+    consumedValue: Math.round((foodProjected - carryOver) * 100) / 100,
     hhItems: hh,
   };
 }
