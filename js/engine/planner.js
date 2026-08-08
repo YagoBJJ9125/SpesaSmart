@@ -98,6 +98,10 @@ export function mainMealIngredients(recipe) {
 }
 
 export function mealVarietyConflict(dayIdx, slot, person, recipeOrId, ignore = null) {
+  // Lo storico è immutabile dal punto di vista della rotazione: serve poter
+  // ricostruire un pasto già mangiato anche se oggi quella ricetta è prevista
+  // più avanti nel piano.
+  if (dayIdx < todayDayIndex()) return null;
   if (!MAIN_SLOTS.includes(slot)) return null;
   const candidate = typeof recipeOrId === 'string' ? state.recipes[recipeOrId] : recipeOrId;
   const main = new Set(mainMealIngredients(candidate));

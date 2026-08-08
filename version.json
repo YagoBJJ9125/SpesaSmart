@@ -1,5 +1,5 @@
 {
-  "version": "15.7.0",
+  "version": "15.7.1",
   "name": "SpesaSmart modulare",
-  "notes": "Ingredienti aggiuntivi con ricerca, categorie, quantità rapide e anteprima dispensa; copia pasto fra profili; Segretario prioritario con notifiche; regola anti-ripetizione; chiusura X in tutte le finestre."
+  "notes": "Correzione: la regola anti-ripetizione non blocca il ripristino dei pasti storici già consumati."
 }

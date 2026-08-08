@@ -441,8 +441,9 @@ function wire(container) {
       const day2 = +d2;
       const recipe1 = mealRecipe(day1, slot1, person);
       const recipe2 = mealRecipe(day2, slot2, person);
-      const conflict1 = mealVarietyConflict(day1, slot1, person, recipe2, { dayIdx: day2, slot: slot2 });
-      const conflict2 = mealVarietyConflict(day2, slot2, person, recipe1, { dayIdx: day1, slot: slot1 });
+      const historical = day1 < todayDayIndex() || day2 < todayDayIndex();
+      const conflict1 = historical ? null : mealVarietyConflict(day1, slot1, person, recipe2, { dayIdx: day2, slot: slot2 });
+      const conflict2 = historical ? null : mealVarietyConflict(day2, slot2, person, recipe1, { dayIdx: day1, slot: slot1 });
       if (conflict1 || conflict2) {
         const conflict = conflict1 || conflict2;
         toast(`Scambio bloccato dalla rotazione: ${esc(conflict.products.join(', '))} si ripeterebbe in due giorni consecutivi.`, 'warn');
