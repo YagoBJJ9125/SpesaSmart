@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS = {
   market: 'Tosano – Vicenza',
   theme: 'light',
   planStartDate: todayISO(),  // giorno 1 del piano: coincide con l'inizio della settimana di spesa
+  planCycleStartWeek: 1,      // settimana del ciclo ricette da cui parte il piano
   shopCadenceDays: 7,         // ogni quanti giorni si va a fare la spesa
   budget: 90,                 // euro / settimana, solo alimenti
   householdMonthlyBudget: 35, // euro / mese, casa & persona
@@ -57,6 +58,7 @@ export function defaultState() {
     products: clone(PRODUCTS),
     recipes: clone(RECIPES),
     plan: clone(BASE_PLAN),
+    autoPlanBaseline: {},                  // ricetta originaria dei soli cambi automatici futuri
     pantry,                              // {pid: qty in g/ml/pz}
     pantryExpected: {},                  // valore atteso calcolato dall'app (guardia modifiche)
     purchaseLog: [],                     // [{pid, qty, at, week}] acquisti registrati

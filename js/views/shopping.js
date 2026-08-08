@@ -6,7 +6,7 @@ import {
   currentWeek, shoppingRows, setRowStatus, setRowPacks, setRowQty, setRowUnit, resetRowUnit,
   saveRowUnitAsDefault, substituteProduct, weekTotals, stockAlerts, addManualPurchase, removeManualPurchase,
   shoppingTrip, setShoppingTrip, confirmShoppingTrip, unconfirmShoppingTrip, tripCoverage,
-  weekStartISO, weekEndISO, setPlanStart, currentWeek as curWeek,
+  weekStartISO, weekEndISO, configurePlan, currentWeek as curWeek,
 } from '../engine/planner.js';
 import { householdWeekSummary, cycleHouseholdRow, addManualHousehold, removeManualHousehold } from '../engine/household.js';
 
@@ -129,6 +129,10 @@ function tripCard(week) {
     <div class="faint" style="margin-top:8px">
       Questa spesa deve coprire <b>${cov.days} giorni</b> (${esc(fmtDateShort(trip.date))} → ${esc(fmtDateShort(trip.nextDate))}) e <b>${cov.meals} pasti</b> ancora da consumare.
     </div>
+    ${trip.needsRecheck ? `
+      <div class="notice warn" style="margin-top:10px">
+        <div><b>Il piano è cambiato.</b> Gli acquisti già fatti sono rimasti nella dispensa e nello storico; la checklist è stata riaperta solo per verificare eventuali nuove mancanze.</div>
+      </div>` : ''}
     ${misaligned ? `
       <div class="notice info" style="margin-top:10px">
         <div>Il piano della settimana ${week} parte il ${esc(fmtDateShort(weekStartISO(week)))}, ma la spesa è del ${esc(fmtDateShort(trip.date))}.
@@ -432,13 +436,15 @@ function wire(container, week) {
       const trip = shoppingTrip(w);
       const ok = await confirmModal({
         title: 'Allineare il piano alla spesa?',
-        body: `La settimana ${w} partirà dal <b>${esc(fmtDateShort(trip.date))}</b> e tutte le altre settimane si sposteranno di conseguenza. I pasti già segnati come consumati restano dove sono nel piano.`,
+        body: `La settimana operativa ${w} partirà dal <b>${esc(fmtDateShort(trip.date))}</b> e tutte le date del piano si sposteranno di conseguenza. Se esistono già pasti registrati, l'operazione verrà bloccata per non attribuirli al giorno sbagliato.`,
         okLabel: 'Allinea il piano',
       });
       if (!ok) return;
       const newStart = new Date(trip.date + 'T12:00:00');
       newStart.setDate(newStart.getDate() - (w - 1) * 7);
-      setPlanStart(`${newStart.getFullYear()}-${String(newStart.getMonth() + 1).padStart(2, '0')}-${String(newStart.getDate()).padStart(2, '0')}`);
+      const startISO = `${newStart.getFullYear()}-${String(newStart.getMonth() + 1).padStart(2, '0')}-${String(newStart.getDate()).padStart(2, '0')}`;
+      const result = configurePlan(startISO, state.settings.planCycleStartWeek || 1);
+      if (!result.ok) { toast(esc(result.reason), 'warn', true); return; }
       state.ui.week = curWeek();
       save(); toast('Piano allineato al giorno della spesa.', 'ok'); renderShopping(container);
     },

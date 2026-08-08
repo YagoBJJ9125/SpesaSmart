@@ -1,5 +1,5 @@
 {
-  "version": "15.7.1",
+  "version": "15.8.0",
   "name": "SpesaSmart modulare",
-  "notes": "Correzione: la regola anti-ripetizione non blocca il ripristino dei pasti storici già consumati."
+  "notes": "Piano dinamico: data e settimana iniziale, conferme vincolate a data/ora e dispensa, ripianificazione futura reversibile e spesa sempre coerente con le scorte."
 }
