@@ -2,11 +2,12 @@
 import { state, save, product } from '../core/store.js';
 import { esc, fmtQty, fmtDayMonth, onAction, toast } from '../core/dom.js';
 import { SLOT_LABELS } from '../data/plan.js';
-import { todayDayIndex, consumeMeal, undoMeal, skipMeal, unskipMeal, setMealOutside, mealIngredients, mealTiming, mealAvailability, dayName, isoForDay, currentWeek, shoppingTrip, activeLeftovers, closeLeftover } from '../engine/planner.js';
+import { todayDayIndex, consumeMeal, undoMeal, skipMeal, unskipMeal, setMealOutside, mealIngredients, mealTiming, mealAvailability, dayName, isoForDay, activeLeftovers, closeLeftover } from '../engine/planner.js';
 import { prepAgenda, todayAgenda, markPrepDone, undoPrepDone } from '../engine/prep.js';
 import { thawAgenda, markThawDone, undoThawDone, isFrozen } from '../engine/freezer.js';
 import { pieceLabel } from '../data/portions.js';
 import { energyCardHtml, openOutsideModal } from './energy.js';
+import { openStockShortageModal } from './catalog.js';
 
 function actionError(result) {
   if (result?.code === 'stock' && result.missing?.length) {
@@ -30,19 +31,20 @@ function ingredientChips(dayIdx, slot, person) {
 function thawCardHtml(t, urgent) {
   const when = t.overdue ? 'Adesso (sei in ritardo)' : `${t.moveWhen} di ${esc(fmtDayMonth(t.moveAtISO))}`;
   const hint = pieceLabel(t.pid, t.qty);
+  const instruction = t.frozenAssumed ? 'Se lo tieni congelato, sposta in frigo' : 'Sposta in frigo';
   return `
   <div class="thaw-item ${urgent ? 'urgent' : ''} ${t.done ? 'done' : ''}">
     <div class="thaw-icon">🧊</div>
     <div style="flex:1;min-width:0">
-      <div class="thaw-title">Sposta in frigo <b>${fmtQty(t.qty, t.unit)} di ${esc(t.name)}</b>${hint ? ` <span class="faint">(${esc(hint)})</span>` : ''}</div>
+      <div class="thaw-title">${instruction} <b>${fmtQty(t.required, t.unit)} di ${esc(t.name)}</b>${hint ? ` <span class="faint">(${esc(hint)})</span>` : ''}</div>
       <div class="thaw-meta">
         Serve per <b>${esc(t.slotLabel)} di ${esc(t.dayLabel.toLowerCase())} ${esc(fmtDayMonth(t.dateISO))}</b> — ${esc(t.recipes.join(', '))}
       </div>
-      <div class="thaw-meta">⏱ ${esc(when)} · circa ${t.thawHours} ore in frigorifero${t.boughtAt ? ` · spesa del ${esc(fmtDayMonth(t.boughtAt))}` : ''}</div>
-      ${t.available < t.qty ? `<div class="thaw-meta warnline">⚠ In dispensa ne risultano solo ${fmtQty(t.available, t.unit)}: controlla di averlo davvero in congelatore.</div>` : ''}
+      <div class="thaw-meta">⏱ ${esc(when)} · circa ${t.thawHours} ore in frigorifero${t.boughtAt ? ` · acquistato il ${esc(fmtDayMonth(t.boughtAt))}` : ''}</div>
+      ${t.frozenAssumed ? '<div class="thaw-meta">La configurazione indica che di solito lo congeli: controlla che sia davvero nel freezer.</div>' : ''}
       <div class="faint" style="margin-top:4px">${esc(t.tip)}</div>
     </div>
-    <button class="btn small ${t.done ? 'ghost' : ''}" data-action="${t.done ? 'undoThaw' : 'doThaw'}" data-day="${t.dayIdx}" data-pid="${t.pid}">
+    <button class="btn small ${t.done ? 'ghost' : ''}" data-action="${t.done ? 'undoThaw' : 'doThaw'}" data-day="${t.dayIdx}" data-pid="${t.pid}" data-fp="${esc(t.fingerprint)}">
       ${t.done ? '↺ Annulla' : '✓ Fatto'}
     </button>
   </div>`;
@@ -50,9 +52,10 @@ function thawCardHtml(t, urgent) {
 
 // Giorni successivi: riga sola, senza consigli, per non allungare la pagina.
 function thawLineHtml(t) {
+  const prefix = t.frozenAssumed ? 'Se è congelato: ' : '';
   return `
   <div class="thaw-line">
-    <span>🧊 <b>${fmtQty(t.qty, t.unit)} ${esc(t.name)}</b> — ${esc(t.slotLabel)} di ${esc(t.dayLabel.toLowerCase())} ${esc(fmtDayMonth(t.dateISO))}</span>
+    <span>🧊 ${prefix}<b>${fmtQty(t.required, t.unit)} ${esc(t.name)}</b> — ${esc(t.slotLabel)} di ${esc(t.dayLabel.toLowerCase())} ${esc(fmtDayMonth(t.dateISO))}</span>
     <span class="faint">in frigo ${esc(t.moveWhen)} di ${esc(fmtDayMonth(t.moveAtISO))}</span>
   </div>`;
 }
@@ -68,21 +71,43 @@ function prepTaskHtml(t, urgent = false) {
       <div class="thaw-meta">Per ${esc(t.recipe.nameOverride || t.recipe.name)} · ${esc(SLOT_LABELS[t.slot].toLowerCase())} di ${esc(dayName(t.dayIdx).toLowerCase())} ${esc(fmtDayMonth(isoForDay(t.dayIdx)))} · ${esc(who)}</div>
       <div class="thaw-meta">⏱ ${esc(due)}</div>
     </div>
-    <button class="btn small ${t.done ? 'ghost' : ''}" data-action="${t.done ? 'undoPrep' : 'doPrep'}" data-key="${esc(t.key)}">${t.done ? '↺ Annulla' : '✓ Fatto'}</button>
+    <button class="btn small ${t.done ? 'ghost' : ''}" data-action="${t.done ? 'undoPrep' : 'doPrep'}" data-key="${esc(t.key)}" data-fp="${esc(t.fingerprint)}">${t.done ? '↺ Annulla' : '✓ Fatto'}</button>
   </div>`;
+}
+
+function blockedTaskHtml(t, type) {
+  const needed = t.missing > 0 ? fmtQty(t.missing, t.unit) : fmtQty(t.required, t.unit);
+  const partial = t.status === 'partial';
+  const action = type === 'prep'
+    ? (t.kind === 'soak' ? 'avviare l’ammollo' : t.kind === 'marinate' ? 'preparare la marinatura' : 'avviare la preparazione')
+    : (t.cookFromFrozen ? 'cuocerlo da surgelato' : 'scongelarlo');
+  const recipeName = type === 'prep' ? (t.recipe.nameOverride || t.recipe.name) : t.recipes.join(', ');
+  const dateISO = type === 'prep' ? isoForDay(t.dayIdx) : t.dateISO;
+  return `
+    <div class="thaw-item">
+      <div class="thaw-icon">🛒</div>
+      <div style="flex:1;min-width:0">
+        <div class="thaw-title"><b>${partial ? 'Scorta insufficiente' : 'Da comprare prima'}: ${esc(t.name)}</b></div>
+        <div class="thaw-meta">${partial
+          ? `Disponibili ${fmtQty(t.allocated, t.unit)} su ${fmtQty(t.required, t.unit)}; mancano ${needed}.`
+          : `Mancano ${needed}: non puoi ancora ${action}.`}</div>
+        <div class="thaw-meta">Serve per ${esc(recipeName)} · ${esc(fmtDayMonth(dateISO))}</div>
+        ${t.pid ? `<button class="btn small ghost" style="margin-top:7px" data-action="fixBlockedStock" data-pid="${esc(t.pid)}">Ce l'ho: correggi dispensa</button>` : ''}
+      </div>
+    </div>`;
 }
 
 export function renderPrep(container) {
   const d = todayDayIndex();
-  const day = state.plan[d];
   const agenda = todayAgenda(d);
   const prep = prepAgenda(d);
   const thaw = thawAgenda(d);
-  const trip = shoppingTrip(currentWeek());
   const leftovers = activeLeftovers();
   const openIng = state.ui.prepIngredients !== false;
 
-  const urgentCount = thaw.now.length + thaw.today.length + prep.overdue.length + prep.today.length;
+  const prepUrgent = prep.overdue.length + prep.today.length;
+  const thawUrgent = thaw.now.length + thaw.today.length;
+  const blockedCount = prep.blocked.length + thaw.blocked.length;
 
   container.innerHTML = `
     <div class="section-title"><h2>🧑‍🍳 Segretario</h2></div>
@@ -90,27 +115,27 @@ export function renderPrep(container) {
 
     ${energyCardHtml(d, { title: 'oggi' })}
 
-    <div class="card ${urgentCount ? 'accent-card' : ''}">
+    <div class="card ${prepUrgent ? 'accent-card' : ''}">
       <div class="row between">
         <h3 style="margin:0">🎯 Priorità di oggi</h3>
-        ${urgentCount ? `<span class="badge warn">${urgentCount} da fare</span>` : '<span class="badge ok">tutto sotto controllo</span>'}
+        ${prepUrgent ? `<span class="badge warn">${prepUrgent} da fare</span>` : '<span class="badge ok">tutto sotto controllo</span>'}
       </div>
       <p class="faint" style="margin:5px 0 10px">Solo le azioni legate ai pasti reali di oggi e domani, ordinate per scadenza.</p>
       ${prep.overdue.length ? `<h4 class="thaw-head danger">Preparazioni in ritardo</h4>${prep.overdue.map(t => prepTaskHtml(t, true)).join('')}` : ''}
       ${prep.today.length ? `<h4 class="thaw-head">Preparazioni da fare oggi</h4>${prep.today.map(t => prepTaskHtml(t, true)).join('')}` : ''}
-      ${!prep.overdue.length && !prep.today.length && !thaw.now.length && !thaw.today.length ? '<div class="muted" style="font-size:.85rem">Nessun ammollo, marinatura o scongelamento urgente.</div>' : ''}
+      ${!prep.overdue.length && !prep.today.length ? '<div class="muted" style="font-size:.85rem">Nessun ammollo o marinatura urgente eseguibile.</div>' : ''}
       ${prep.soon.length ? `<h4 class="thaw-head">Più avanti</h4>${prep.soon.map(t => prepTaskHtml(t, false)).join('')}` : ''}
       ${prep.done.length ? `<h4 class="thaw-head muted">Preparazioni completate</h4>${prep.done.map(t => prepTaskHtml(t, false)).join('')}` : ''}
       <button class="btn ghost small" style="margin-top:10px" data-goto="settings">🔔 Gestisci notifiche e congelatore</button>
     </div>
 
-    <div class="card ${urgentCount ? 'accent-card' : ''}">
+    <div class="card ${thawUrgent ? 'accent-card' : ''}">
       <div class="row between">
         <h3 style="margin:0">🧊 Da tirare fuori dal congelatore</h3>
-        ${urgentCount ? `<span class="badge warn">${urgentCount} da fare</span>` : '<span class="badge ok">niente in sospeso</span>'}
+        ${thawUrgent ? `<span class="badge warn">${thawUrgent} da fare</span>` : '<span class="badge ok">niente in sospeso</span>'}
       </div>
       <div class="faint" style="margin-top:4px">
-        Guardo i pasti dei prossimi 3 giorni e ti avviso in anticipo${trip.confirmed ? `, tenendo conto che la spesa è del ${esc(fmtDayMonth(trip.date))}` : ''}: quello che è surgelato deve passare in frigo per tempo.
+        Guardo i pasti dei prossimi 3 giorni e considero soltanto le quantità già registrate in dispensa. Le preferenze del congelatore sono indicative finché non le confermi.
       </div>
 
       ${thaw.now.length ? `
@@ -134,11 +159,23 @@ export function renderPrep(container) {
 
       ${thaw.noThaw.length ? `
         <div class="notice info" style="margin-top:10px">
-          <div><b>Da cuocere direttamente da surgelati</b> (nessuno scongelamento): ${thaw.noThaw.map(t => `${esc(t.name)} ${fmtQty(t.qty, t.unit)} — ${esc(t.slotLabel)} di ${esc(t.dayLabel.toLowerCase())}`).join(' · ')}</div>
+          <div><b>${thaw.noThaw.some(t => t.frozenAssumed) ? 'Se sono congelati, cuoci direttamente da surgelati' : 'Da cuocere direttamente da surgelati'}</b> (nessuno scongelamento): ${thaw.noThaw.map(t => `${esc(t.name)} ${fmtQty(t.required, t.unit)} — ${esc(t.slotLabel)} di ${esc(t.dayLabel.toLowerCase())}`).join(' · ')}</div>
         </div>` : ''}
 
       <button class="btn ghost small" style="margin-top:10px" data-goto="settings">⚙️ Scegli cosa tieni in congelatore</button>
     </div>
+
+    ${blockedCount ? `
+    <div class="card" style="margin-top:12px">
+      <div class="row between">
+        <h3 style="margin:0">🛒 Da comprare prima</h3>
+        <span class="badge warn">${blockedCount}</span>
+      </div>
+      <div class="faint" style="margin-top:4px">Queste non sono ancora azioni eseguibili: la dispensa non copre la quantità necessaria.</div>
+      ${prep.blocked.map(t => blockedTaskHtml(t, 'prep')).join('')}
+      ${thaw.blocked.map(t => blockedTaskHtml(t, 'thaw')).join('')}
+      <button class="btn small" style="margin-top:10px" data-goto="shopping">🛒 Apri la spesa aggiornata</button>
+    </div>` : ''}
 
     ${leftovers.length ? `
     <div class="card" style="margin-top:12px">
@@ -196,7 +233,7 @@ export function renderPrep(container) {
             ${a.skipped ? '<div class="faint">🚫 Saltato: gli ingredienti restano in dispensa.</div>' : ''}
             ${!a.skipped && a.missing.length ? `<div class="faint" style="color:var(--warn)">⚠ Mancano: ${a.missing.map(m => esc(m.name)).join(', ')}</div>` : ''}
             ${!a.done && !a.skipped && !timing.allowed ? `<div class="faint">🕒 ${esc(timing.reason)}</div>` : ''}
-            ${!a.done && !a.skipped && timing.allowed && !availability.ok ? `<div class="faint" style="color:var(--warn)">🧮 Non confermabile: ${availability.missing.map(m => `${esc(m.name)} ${fmtQty(m.have, m.unit)}/${fmtQty(m.need, m.unit)}`).join(' · ')}</div>` : ''}
+            ${!a.done && !a.skipped && timing.allowed && !availability.ok ? `<div class="faint" style="color:var(--warn)">🧮 Non confermabile: ${availability.missing.map(m => `${esc(m.name)} ${fmtQty(m.have, m.unit)}/${fmtQty(m.need, m.unit)}`).join(' · ')}</div><button class="btn small ghost" style="margin-top:6px" data-action="fixAgendaStock" data-slot="${a.slot}" data-person="${a.person}">Ce l'ho: correggi dispensa</button>` : ''}
             ${openIng && !a.done && !a.skipped ? ingredientChips(d, a.slot, a.person) : ''}
           </div>
         </div>`;
@@ -216,6 +253,28 @@ export function renderPrep(container) {
   container.querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => window.SpesaSmart.goTo(b.dataset.goto)));
 
   onAction(container, {
+    fixBlockedStock: async (ds) => {
+      const tasks = [...prep.blocked, ...thaw.blocked].filter(t => t.pid === ds.pid);
+      if (!tasks.length) { renderPrep(container); return; }
+      const sample = tasks[0];
+      const need = Math.max(...tasks.map(t => t.required || 0));
+      const corrected = await openStockShortageModal({ pid: ds.pid, name: sample.name, unit: sample.unit, need }, {
+        title: 'Correggi la scorta reale',
+        message: "Se il prodotto e gia in casa, inserisci la quantita totale che hai contato. Altrimenti lascialo nella spesa.",
+      });
+      if (corrected) toast('Dispensa aggiornata: il Segretario ha ricalcolato le azioni.', 'ok');
+      renderPrep(container);
+    },
+    fixAgendaStock: async (ds) => {
+      const availability = mealAvailability(d, ds.slot, ds.person);
+      if (availability.ok) { renderPrep(container); return; }
+      const corrected = await openStockShortageModal(availability.missing, {
+        title: 'Correggi la scorta reale',
+        message: "Inserisci solo le quantita che hai realmente contato in casa.",
+      });
+      if (corrected) toast('Dispensa aggiornata: il pasto e stato ricontrollato.', 'ok');
+      renderPrep(container);
+    },
     consume: (ds) => {
       const result = consumeMeal(d, ds.slot, ds.person);
       if (!result.ok) { toast(actionError(result), 'warn', true); renderPrep(container); return; }
@@ -252,10 +311,26 @@ export function renderPrep(container) {
       closeLeftover(ds.id, { consumeStock: false });
       save(); toast('Promemoria rimosso: la dispensa resta invariata.'); renderPrep(container);
     },
-    doThaw: (ds) => { markThawDone(+ds.day, ds.pid); save(); toast('Segnato: è in frigo a scongelare.', 'ok'); renderPrep(container); },
-    undoThaw: (ds) => { undoThawDone(+ds.day, ds.pid); save(); renderPrep(container); },
-    doPrep: (ds) => { markPrepDone(ds.key); save(); toast('Preparazione completata.', 'ok'); renderPrep(container); },
-    undoPrep: (ds) => { undoPrepDone(ds.key); save(); renderPrep(container); },
+    doThaw: (ds) => {
+      const result = markThawDone(+ds.day, ds.pid, ds.fp);
+      if (!result.ok) { toast(actionError(result), 'warn', true); renderPrep(container); return; }
+      save(); toast('Segnato: è in frigo a scongelare.', 'ok'); renderPrep(container);
+    },
+    undoThaw: (ds) => {
+      const result = undoThawDone(+ds.day, ds.pid, ds.fp);
+      if (!result.ok) { toast(actionError(result), 'warn'); return; }
+      save(); renderPrep(container);
+    },
+    doPrep: (ds) => {
+      const result = markPrepDone(ds.key, ds.fp);
+      if (!result.ok) { toast(actionError(result), 'warn', true); renderPrep(container); return; }
+      save(); toast('Preparazione completata.', 'ok'); renderPrep(container);
+    },
+    undoPrep: (ds) => {
+      const result = undoPrepDone(ds.key, ds.fp);
+      if (!result.ok) { toast(actionError(result), 'warn'); return; }
+      save(); renderPrep(container);
+    },
     toggleIngredients: () => { state.ui.prepIngredients = !openIng; save(); renderPrep(container); },
   });
 }

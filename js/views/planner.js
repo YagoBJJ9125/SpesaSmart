@@ -9,9 +9,13 @@ import {
   skipMeal, unskipMeal, skipSummary, SKIP_REASONS, weekTotals, leftoverPlan,
   setMealOutside, changeMealRecipe, saveCustomRecipe, copyMeal, mealVarietyConflict,
   mealTiming, mealAvailability, invalidateShoppingPlan,
+  recipeAvailability,
 } from '../engine/planner.js';
 import { shelfLifeDays } from '../data/leftovers.js';
 import { energyCardHtml, openOutsideModal, outsideFieldsHtml, wireOutsideFields, readOutside } from './energy.js';
+import { openRecipeEditor as openStructuredRecipeEditor, openRecipeModal as openStructuredRecipeModal } from './recipe-editor.js';
+import { recipeCourseList, courseLabel } from '../engine/recipe-structure.js';
+import { openStockShortageModal } from './catalog.js';
 import { isConsumed, isSkipped, mealKey, recipeNutrition } from '../engine/calc.js';
 import { mealReasons } from '../engine/reasons.js';
 import { SLOT_LABELS } from '../data/plan.js';
@@ -77,6 +81,17 @@ function swapCandidates(excludeDay, excludeSlot, person) {
   return groups;
 }
 
+function courseSummaryHtml(recipe) {
+  if (!Array.isArray(recipe?.courses) || !recipe.courses.length) return '';
+  const rows = recipeCourseList(recipe)
+    .filter(c => Object.keys(c.ingredients || {}).length)
+    .map(c => {
+      const names = Object.keys(c.ingredients).map(pid => state.products.find(p => p.id === pid)?.name || pid);
+      return `<span><b>${esc(courseLabel(c.role))}:</b> ${names.map(esc).join(', ')}</span>`;
+    });
+  return rows.length ? `<div class="meal-course-summary">${rows.join('')}</div>` : '';
+}
+
 function mealCardHtml(dayIdx, slot, person, coverage) {
   const r = mealRecipe(dayIdx, slot, person);
   if (!r) return '<div class="meal-card"><span class="muted">Nessun pasto assegnato.</span></div>';
@@ -108,6 +123,7 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
     ${skipped ? '<span class="done-tag">🚫</span>' : ''}
     <div class="who">${esc(name)}</div>
     <div class="rname" data-action="openRecipe" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" style="cursor:pointer">${esc(r.nameOverride || r.name)}</div>
+    ${courseSummaryHtml(r)}
     <div class="rmeta"><span>🔥 ${kcal} kcal</span><span>⏱ ${r.time} min</span><span>💶 ${eur(nut.cost)}</span>${hasExtra ? `<span class="extra-chip">+${extraKcal} kcal extra</span>` : ''}</div>
 
     <!-- Un pasto consumato o saltato non ha copertura calcolata: senza questi rami mostrava "Mancano undefined ingredienti". -->
@@ -125,7 +141,7 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
 
     ${varietyConflict ? `<div class="variety-warning">🔁 Rotazione da correggere: ${esc(varietyText(varietyConflict, dayIdx))}. Scegli un ingrediente principale diverso.</div>` : ''}
     ${!done && !skipped && !timing.allowed ? `<div class="notice info" style="margin:7px 0 0"><div>🕒 ${esc(timing.reason)}</div></div>` : ''}
-    ${!done && !skipped && timing.allowed && !availability.ok ? `<div class="notice warn" style="margin:7px 0 0"><div>🧮 Conferma bloccata: ${availability.missing.map(m => `${esc(m.name)} — disponibili ${fmtQty(m.have, m.unit)}, servono ${fmtQty(m.need, m.unit)}`).join(' · ')}.</div></div>` : ''}
+    ${!done && !skipped && timing.allowed && !availability.ok ? `<div class="notice warn" style="margin:7px 0 0"><div>🧮 Conferma bloccata: ${availability.missing.map(m => `${esc(m.name)} — disponibili ${fmtQty(m.have, m.unit)}, servono ${fmtQty(m.need, m.unit)}`).join(' · ')}. <button class="sub-link" data-action="fixStock" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}">Ce l’ho già: aggiorna la dispensa</button></div></div>` : ''}
     <button class="reasons-toggle" data-action="toggleReasons" data-key="${rKey}">${showReasons ? '▾' : '▸'} Perché questo pasto?</button>
     ${showReasons ? `<ul class="reasons-list">${reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
 
@@ -393,6 +409,14 @@ function applyPlanSetup(container) {
   renderPlanner(container);
 }
 
+async function correctMissingStock(result) {
+  if (result?.code !== 'stock' || !result.missing?.length) return false;
+  return openStockShortageModal(result.missing, {
+    title: 'Questi alimenti sono già in casa?',
+    message: 'Se li hai ma avevi dimenticato di registrarli, inserisci le quantità totali che hai realmente contato. Altrimenti annulla: resteranno nella lista della spesa.',
+  });
+}
+
 function wire(container) {
   onAction(container, {
     setStartWeekday: (ds) => {
@@ -413,8 +437,10 @@ function wire(container) {
       if (openReasons.has(ds.key)) openReasons.delete(ds.key); else openReasons.add(ds.key);
       renderPlanner(container);
     },
-    consumeMeal: (ds) => {
-      const result = consumeMeal(+ds.day, ds.slot, ds.person);
+    consumeMeal: async (ds) => {
+      const day = +ds.day, slot = ds.slot, person = ds.person;
+      let result = consumeMeal(day, slot, person);
+      if (!result.ok && await correctMissingStock(result)) result = consumeMeal(day, slot, person);
       if (!result.ok) { toast(actionError(result), 'warn', true); renderPlanner(container); return; }
       save(); toast(`Pasto segnato come consumato.${repairText(result.repair)}`, 'ok'); renderPlanner(container);
     },
@@ -422,7 +448,8 @@ function wire(container) {
       const day = +ds.day, slot = ds.slot, person = ds.person;
       const portions = await openPartialModal(day, slot, person);
       if (!portions) return;
-      const result = consumeMeal(day, slot, person, portions);
+      let result = consumeMeal(day, slot, person, portions);
+      if (!result.ok && await correctMissingStock(result)) result = consumeMeal(day, slot, person, portions);
       if (!result.ok) { toast(actionError(result), 'warn', true); renderPlanner(container); return; }
       save();
       renderPlanner(container);
@@ -434,8 +461,18 @@ function wire(container) {
       if (!result.ok) { toast(actionError(result), 'warn'); return; }
       save(); toast(`Consumo annullato.${repairText(result.repair)}`); renderPlanner(container);
     },
-    openRecipe: (ds) => openRecipeModal(+ds.day, ds.slot, ds.person),
-    changeRecipe: (ds, el) => {
+    fixStock: async (ds) => {
+      const availability = mealAvailability(+ds.day, ds.slot, ds.person);
+      if (availability.ok) { toast('La dispensa ora copre questo pasto.', 'ok'); renderPlanner(container); return; }
+      const corrected = await openStockShortageModal(availability.missing, {
+        title: 'Aggiorna le quantità reali',
+        message: 'Inserisci soltanto ciò che hai realmente contato. Se non ce l’hai, annulla: la spesa resta già aggiornata sul fabbisogno.',
+      });
+      if (corrected) { save(); toast('Dispensa aggiornata: ricontrollo completato.', 'ok'); }
+      renderPlanner(container);
+    },
+    openRecipe: (ds) => openStructuredRecipeModal(+ds.day, ds.slot, ds.person),
+    changeRecipe: async (ds, el) => {
       const day = +ds.day, slot = ds.slot, person = ds.person;
       if (!el.value || el.value === state.plan[day].meals[slot][person].recipe) return;
       const conflict = mealVarietyConflict(day, slot, person, el.value);
@@ -445,7 +482,8 @@ function wire(container) {
         return;
       }
       const wasConsumed = isConsumed(day, slot, person);
-      const result = changeMealRecipe(day, slot, person, el.value);
+      let result = changeMealRecipe(day, slot, person, el.value);
+      if (!result.ok && await correctMissingStock(result)) result = changeMealRecipe(day, slot, person, el.value);
       if (!result.ok) { toast(actionError(result), 'warn', true); renderPlanner(container); return; }
       save();
       toast(wasConsumed
@@ -453,7 +491,7 @@ function wire(container) {
         : `Ricetta cambiata: fabbisogno, spesa e dispensa si aggiornano di conseguenza.${repairText(result.repair)}`, 'ok');
       renderPlanner(container);
     },
-    editRecipe: (ds) => openRecipeEditor(+ds.day, ds.slot, ds.person, container),
+    editRecipe: (ds) => openStructuredRecipeEditor(+ds.day, ds.slot, ds.person, container, renderPlanner),
     copyMeal: async (ds) => {
       const day = +ds.day, slot = ds.slot, to = ds.person, from = ds.from;
       const source = mealRecipe(day, slot, from);
@@ -471,6 +509,18 @@ function wire(container) {
         okLabel: 'Copia il pasto',
       });
       if (!ok) return;
+      if (isConsumed(day, slot, to)) {
+        let availability = recipeAvailability(day, slot, to, source);
+        if (!availability.ok && availability.missing?.length) {
+          const corrected = await openStockShortageModal(availability.missing, {
+            title: 'Riallinea la dispensa',
+            message: 'Il pasto di destinazione e gia consumato: registra prima le scorte reali necessarie alla correzione storica.',
+          });
+          if (!corrected) { toast('Copia annullata: la dispensa non copre la correzione.', 'warn'); return; }
+          availability = recipeAvailability(day, slot, to, source);
+          if (!availability.ok) { toast(actionError({ code: 'stock', missing: availability.missing }), 'warn', true); return; }
+        }
+      }
       const id = copyMeal(day, slot, from, to);
       save();
       toast(id ? `Pasto copiato da ${esc(fromName)} a ${esc(toName)}: calorie, spesa e dispensa aggiornate.` : 'Copia non riuscita.', id ? 'ok' : 'warn');

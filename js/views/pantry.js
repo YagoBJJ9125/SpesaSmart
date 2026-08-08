@@ -1,9 +1,10 @@
 // Vista Dispensa: alimenti e casa&persona, con proiezione settimanale e controllo incrociato sulle modifiche manuali.
-import { state, save, product, addStock, manualSetStock } from '../core/store.js';
+import { state, save, product, manualSetStock, setManualStock, productHasReferences } from '../core/store.js';
 import { esc, fmtQty, fmtDate, fmtDateShort, fmtDayMonth, plur, todayISO, onAction, toast, confirmModal } from '../core/dom.js';
 import { currentWeek, pantryProjection, weekCoverageSummary, weekStartISO, weekEndISO, shoppingTrip, activeLeftovers } from '../engine/planner.js';
 import { householdProjection, hhManualSetStock, hhDef } from '../engine/household.js';
 import { pieceLabel } from '../data/portions.js';
+import { openFoodProductModal, openStockShortageModal } from './catalog.js';
 
 function stockTag(have, need) {
   if (need <= 0) return { cls: 'mid', label: 'non serve questa sett.' };
@@ -32,6 +33,7 @@ function coverageCardHtml(week) {
       <div style="text-align:right">
         <div class="cov-missing">−${fmtQty(m.missing, m.unit)}</div>
         <span class="badge ${m.inList ? 'info' : 'danger'}">${m.inList ? 'in lista spesa' : m.partial ? 'in lista, ma poco' : 'non in lista'}</span>
+        <button class="sub-link catalog-shortcut" data-action="resolveMissing" data-pid="${esc(m.pid)}" data-need="${m.need}">Conta / correggi</button>
       </div>
     </div>`;
 
@@ -66,7 +68,11 @@ function foodRowHtml(row, leftoverByPid) {
   return `
   <div class="pantry-item">
     <div>
-      <div class="pname">${esc(p.name)} ${hint ? `<span class="faint">(${esc(hint)})</span>` : ''}</div>
+      <div class="pname">${esc(p.name)} ${hint ? `<span class="faint">(${esc(hint)})</span>` : ''}
+        ${p.manual ? '<span class="manual-badge">personalizzato</span>' : ''}
+        ${p.archived ? '<span class="badge neutral">archiviato</span>' : ''}
+        ${p.nutritionKnown === false ? '<span class="badge warn">nutrizione non nota</span>' : ''}
+      </div>
       <div class="pmeta">Fabbisogno settimana: ${fmtQty(row.need, p.unit)} · Fine sett. senza spesa: <b style="color:${row.endNoBuy < 0 ? 'var(--danger)' : 'var(--text)'}">${fmtQty(row.endNoBuy, p.unit)}</b> · con spesa pianificata: ${fmtQty(row.endWithBuy, p.unit)}</div>
       <div class="stockbar">
         <span class="stock-tag ${tag.cls}">${tag.label}</span>
@@ -79,6 +85,7 @@ function foodRowHtml(row, leftoverByPid) {
       <input type="number" min="0" style="width:74px" value="${row.have}" data-change="foodSet" data-pid="${p.id}">
       <span class="faint">${esc(p.unit)}</span>
       <button class="btn icon ghost" data-action="foodDelta" data-pid="${p.id}" data-delta="${Math.round(p.packQty) || 10}">+</button>
+      ${p.manual ? `<button class="btn icon ghost" data-action="editProduct" data-pid="${p.id}" title="Modifica prodotto">✎</button>` : ''}
     </div>
   </div>`;
 }
@@ -109,9 +116,15 @@ export function renderPantry(container) {
   const week = state.ui.week;
   const tab = state.ui.pantryTab;
   const q = (state.ui.pantrySearch || '').toLowerCase();
+  const showArchived = !!state.ui.showArchivedProducts;
+  const archivedCount = state.products.filter(p => p.kind !== 'household' && p.archived).length;
+  const foodProducts = state.products.filter(p => p.kind !== 'household' && (showArchived || !p.archived || (state.pantry[p.id] || 0) > 0 || productHasReferences(p.id)));
+  const foodCategories = [...new Set(foodProducts.map(p => p.category).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (!state.ui.pantryCategory || (state.ui.pantryCategory !== 'all' && !foodCategories.includes(state.ui.pantryCategory))) state.ui.pantryCategory = 'all';
+  const category = state.ui.pantryCategory;
 
   container.innerHTML = `
-    <div class="section-title"><h2>🥫 Dispensa</h2></div>
+    <div class="section-title"><h2>🥫 Dispensa</h2>${tab === 'food' ? '<button class="btn" data-action="newProduct">＋ Nuovo prodotto</button>' : ''}</div>
     <div class="pantry-tabs">
       <button class="pill ${tab === 'food' ? 'active' : ''}" data-action="setTab" data-tab="food">🍽 Alimenti</button>
       <button class="pill ${tab === 'household' ? 'active' : ''}" data-action="setTab" data-tab="household">🧴 Casa &amp; persona</button>
@@ -126,7 +139,14 @@ export function renderPantry(container) {
           </button>`).join('')}
       </div>
       ${coverageCardHtml(week)}
-      <input class="pantry-search" style="margin-top:12px" placeholder="Cerca prodotto…" value="${esc(state.ui.pantrySearch || '')}" data-change="search">
+      <div class="pantry-catalog-tools" style="margin-top:12px">
+        <input class="pantry-search" placeholder="Cerca prodotto…" value="${esc(state.ui.pantrySearch || '')}" data-change="search">
+        <select data-change="foodCategory" aria-label="Filtra categoria">
+          <option value="all">Tutte le categorie</option>
+          ${foodCategories.map(c => `<option value="${esc(c)}" ${category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+        </select>
+      </div>
+      ${archivedCount ? `<button class="sub-link" style="margin:7px 0 10px" data-action="toggleArchived">${showArchived ? 'Nascondi prodotti archiviati' : `Mostra prodotti archiviati (${archivedCount})`}</button>` : ''}
       <div id="pantryList"></div>
     ` : `
       <input class="pantry-search" placeholder="Cerca articolo…" value="${esc(state.ui.pantrySearch || '')}" data-change="search">
@@ -138,11 +158,17 @@ export function renderPantry(container) {
   if (tab === 'food') {
     const proj = pantryProjection(week);
     const rows = Object.values(proj)
-      .filter(r => !q || r.p.name.toLowerCase().includes(q))
+      .filter(r => showArchived || !r.p.archived || r.have > 0 || productHasReferences(r.pid))
+      .filter(r => category === 'all' || r.p.category === category)
+      .filter(r => !q || `${r.p.name} ${r.p.category}`.toLowerCase().includes(q))
       .sort((a, b) => a.p.category.localeCompare(b.p.category) || a.p.name.localeCompare(b.p.name));
     const leftoverByPid = {};
     for (const l of activeLeftovers()) leftoverByPid[l.pid] = (leftoverByPid[l.pid] || 0) + l.remaining;
-    list.innerHTML = rows.map(r => foodRowHtml(r, leftoverByPid)).join('') || '<div class="empty-state">Nessun prodotto trovato.</div>';
+    const groups = {};
+    for (const row of rows) (groups[row.p.category || 'Altro'] ||= []).push(row);
+    list.innerHTML = Object.entries(groups).map(([cat, items]) => `
+      <section class="pantry-category"><h3>${esc(cat)}</h3>${items.map(r => foodRowHtml(r, leftoverByPid)).join('')}</section>`).join('')
+      || '<div class="empty-state">Nessun prodotto trovato.</div>';
   } else {
     const rows = householdProjection(week).filter(r => !q || r.def.name.toLowerCase().includes(q));
     list.innerHTML = rows.map(hhRowHtml).join('') || '<div class="empty-state">Nessun articolo attivo. Attivali dalla sezione Casa &amp; persona.</div>';
@@ -157,8 +183,33 @@ function wire(container) {
   onAction(container, {
     setTab: (ds) => { state.ui.pantryTab = ds.tab; save(); renderPantry(container); },
     setWeek: (ds) => { state.ui.week = +ds.week; save(); renderPantry(container); },
+    toggleArchived: () => { state.ui.showArchivedProducts = !state.ui.showArchivedProducts; save(); renderPantry(container); },
+    newProduct: async () => {
+      const created = await openFoodProductModal();
+      if (!created) return;
+      toast(`${esc(created.name)} aggiunto alla dispensa.`, 'ok');
+      renderPantry(container);
+    },
+    editProduct: async (ds) => {
+      const updated = await openFoodProductModal(ds.pid);
+      if (!updated) return;
+      toast(updated.archived ? 'Prodotto archiviato.' : 'Prodotto aggiornato.', 'ok');
+      renderPantry(container);
+    },
+    resolveMissing: async (ds) => {
+      const p = product(ds.pid);
+      if (!p) { toast('Prodotto non trovato nel catalogo.', 'warn'); return; }
+      const ok = await openStockShortageModal({ pid: p.id, name: p.name, unit: p.unit, need: +ds.need || 0, have: state.pantry[p.id] || 0 }, {
+        title: `Controlla ${p.name}`,
+        message: 'Inserisci la quantità totale che hai contato fisicamente in dispensa.',
+      });
+      if (!ok) return;
+      toast('Scorta reale registrata.', 'ok');
+      renderPantry(container);
+    },
     foodDelta: (ds) => {
-      addStock(ds.pid, +ds.delta);
+      const result = setManualStock(ds.pid, (state.pantry[ds.pid] || 0) + (+ds.delta), { reason: 'pantry-stepper' });
+      if (!result.ok) { toast(result.reason, 'warn'); return; }
       save(); renderPantry(container);
     },
     hhDelta: (ds) => {
@@ -169,6 +220,7 @@ function wire(container) {
     },
 
     search: (ds, el) => { state.ui.pantrySearch = el.value; save(); renderPantry(container); },
+    foodCategory: (ds, el) => { state.ui.pantryCategory = el.value || 'all'; save(); renderPantry(container); },
 
     foodSet: async (ds, el) => {
       const pid = ds.pid;

@@ -1,9 +1,10 @@
 // Calcoli nutrizionali e di costo, puri (nessun accesso al DOM).
 import { state, product } from '../core/store.js';
+import { recipeIngredientTotals } from './recipe-structure.js';
 
 export function recipeNutrition(recipe, scale = 1) {
   const out = { kcal: 0, protein: 0, carbs: 0, fiber: 0, satFat: 0, cost: 0 };
-  for (const [pid, qty0] of Object.entries(recipe.ingredients || {})) {
+  for (const [pid, qty0] of Object.entries(recipeIngredientTotals(recipe))) {
     const p = product(pid);
     if (!p) continue;
     const qty = qty0 * scale;

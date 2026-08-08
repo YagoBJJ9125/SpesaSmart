@@ -66,7 +66,8 @@ export function renderSettings(container) {
     <div class="card" style="margin-top:12px">
       <h3>Budget e obiettivi</h3>
       <div class="settings-grid">
-        ${field('Budget alimenti (€/settimana)', `<input type="number" min="0" step="1" data-set="budget" value="${s.budget}">`)}
+        ${field('Target alimenti (€/settimana)', `<input type="number" min="0" step="1" data-set="budget" value="${s.budget}">`)}
+        ${field('Tetto massimo alimenti (€)', `<input type="number" min="0" step="1" data-set="budgetMax" value="${s.budgetMax || 100}">`)}
         ${field('kcal/giorno — colesterolo', `<input type="number" min="0" step="10" data-set="targetKcalF" value="${s.targetKcalF}">`)}
         ${field('kcal/giorno — low-carb', `<input type="number" min="0" step="10" data-set="targetKcalE" value="${s.targetKcalE}">`)}
         ${field('Proteine g/giorno — colesterolo', `<input type="number" min="0" step="5" data-set="targetProteinF" value="${s.targetProteinF}">`)}
@@ -74,7 +75,7 @@ export function renderSettings(container) {
         ${field('Fibra g/giorno (obiettivo comune)', `<input type="number" min="0" step="1" data-set="targetFiber" value="${s.targetFiber}">`)}
         ${field('Acqua ml/giorno (obiettivo comune)', `<input type="number" min="0" step="100" data-set="dailyWaterMl" value="${s.dailyWaterMl}">`)}
       </div>
-      <p class="faint" style="margin-top:8px">Il budget casa &amp; persona non si imposta qui: dipende dai prodotti attivi nella sezione dedicata (stima mensile automatica).</p>
+      <p class="faint" style="margin-top:8px">Fino al target la proiezione è regolare; tra target e tetto ricevi un avviso, oltre il tetto viene mostrato lo sforamento reale. Casa &amp; persona resta separata e non aumenta automaticamente il budget alimentare.</p>
     </div>
 
     <div class="card" style="margin-top:12px">

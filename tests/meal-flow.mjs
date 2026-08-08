@@ -150,8 +150,8 @@ assert(rotated.ok, 'Configurazione dalla settimana 3 non riuscita.');
 assert(store.state.plan[0].meals.lunch.f.recipe === baseWeek3First, 'Rotazione della settimana 3 errata.');
 assert(JSON.stringify(store.state.pantry) === pantryAfterShopping, 'La configurazione ha alterato la spesa già entrata in dispensa.');
 assert(store.state.purchaseLog.length === purchaseCount, 'La configurazione ha alterato lo storico acquisti.');
-assert(planner.shoppingTrip(1).needsRecheck && !planner.shoppingTrip(1).confirmed,
-  'La checklist non è stata riaperta dopo il cambio del fabbisogno.');
+assert(planner.shoppingTrip(1).needsRecheck && planner.shoppingTrip(1).confirmed,
+  'La copertura non è stata riaperta conservando la conferma finanziaria.');
 assert(!Object.keys(store.state.shoppingStatus[1] || {}).some(key => key.startsWith('p:')),
   'Il nuovo piano sta riusando vecchi spunti comprato.');
 assert(store.state.settings.planCycleStartWeek === 3, 'La settimana del ciclo non è stata salvata.');

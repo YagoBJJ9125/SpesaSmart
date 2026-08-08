@@ -506,3 +506,49 @@ footer.build-footer{max-width:1200px;margin:auto;padding:6px 14px calc(28px + en
   .shop-row .pctrl{justify-content:flex-start}
   .row-edit{grid-column:auto}
 }
+
+/* ---------- Catalogo alimenti e gestione dispensa ---------- */
+.pantry-catalog-tools{display:grid;grid-template-columns:minmax(0,1fr) minmax(160px,240px);gap:9px;align-items:start}
+.pantry-catalog-tools .pantry-search{margin:0}
+.pantry-category{margin-top:14px}
+.pantry-category>h3{margin:0 0 7px;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;color:var(--text-muted)}
+.catalog-shortcut{display:block;margin:5px 0 0 auto;font-size:.7rem}
+.catalog-modal{display:flex;flex-direction:column;gap:12px}
+.catalog-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.catalog-span-2{grid-column:1/-1}
+.catalog-check{display:flex;align-items:center;gap:8px;font-weight:800;font-size:.84rem}
+.catalog-check input{width:18px;height:18px}
+.catalog-nutrition{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px;padding:10px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2)}
+.catalog-nutrition.is-disabled{opacity:.55}
+.catalog-error{margin:0}
+.catalog-actions{align-items:center;flex-wrap:wrap}
+.catalog-actions-spacer{flex:1}
+.catalog-stock-list{display:flex;flex-direction:column;gap:8px}
+.catalog-stock-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(170px,220px);align-items:end;gap:10px;padding:10px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2)}
+.catalog-stock-row .field{margin:0}
+
+@media (max-width:560px){
+  .pantry-catalog-tools,.catalog-grid,.catalog-stock-row{grid-template-columns:1fr}
+  .catalog-span-2{grid-column:auto}
+  .pantry-item{grid-template-columns:1fr}
+  .pantry-item .pctrl{justify-content:flex-start;flex-wrap:wrap}
+}
+
+/* ---------- Ricette organizzate per portata ---------- */
+.meal-course-summary{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}
+.meal-course-summary .chip{font-size:.68rem;background:var(--surface-2);border:1px solid var(--border-soft)}
+.course-editor-list,.recipe-courses{display:flex;flex-direction:column;gap:10px;margin:10px 0}
+.course-card,.recipe-course{border:1px solid var(--border);border-radius:14px;padding:11px;background:var(--surface-2)}
+.course-card.empty{border-style:dashed;background:transparent}
+.course-card h4,.recipe-course h4{margin:0 0 8px;font-size:.8rem;text-transform:uppercase;letter-spacing:.035em;color:var(--accent)}
+.course-ing-row{display:grid;grid-template-columns:minmax(120px,1fr) auto minmax(125px,165px) 38px;gap:8px;align-items:center;padding:7px 0;border-bottom:1px dashed var(--border-soft)}
+.course-ing-row:last-child{border-bottom:0}
+.course-move{min-width:0}
+.course-empty{padding:8px 2px}
+.course-product-create{margin-top:10px;padding:11px;border:1px dashed var(--accent);border-radius:12px;background:var(--accent-soft)}
+.ed-summary{margin-top:12px;padding:10px 12px;border-radius:12px;background:var(--info-soft);font-size:.82rem}
+
+@media (max-width:620px){
+  .course-ing-row{grid-template-columns:minmax(0,1fr) auto}
+  .course-ing-row .qty-stepper,.course-ing-row .course-move{grid-column:1/-1}
+}

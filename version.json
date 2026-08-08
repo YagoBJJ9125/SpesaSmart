@@ -1,5 +1,5 @@
 {
-  "version": "15.8.0",
+  "version": "15.9.0",
   "name": "SpesaSmart modulare",
-  "notes": "Piano dinamico: data e settimana iniziale, conferme vincolate a data/ora e dispensa, ripianificazione futura reversibile e spesa sempre coerente con le scorte."
+  "notes": "Dispensa e ricette coordinate: prodotti manuali, portate separate, scorciatoie per le scorte, spesa con storico reale e proiezione dinamica, Segretario vincolato alle disponibilita."
 }

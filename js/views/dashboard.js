@@ -1,11 +1,12 @@
 // Vista Dashboard: colpo d'occhio su budget, kcal, dispensa e casa.
 import { state } from '../core/store.js';
 import { $, esc, eur, onAction, fmtDate } from '../core/dom.js';
-import { currentWeek, todayDayIndex, weekTotals, stockAlerts, mealRecipe, mealKcal, isoForDay, dayName, weekStartISO, weekEndISO, skipSummary, dayEnergy } from '../engine/planner.js';
+import { currentWeek, todayDayIndex, weekTotals, stockAlerts, mealRecipe, mealKcal, isoForDay, dayName, weekStartISO, weekEndISO, skipSummary, dayEnergy, foodBudgetStatus } from '../engine/planner.js';
 import { weekDietSummary } from '../engine/reasons.js';
 import { householdDue, householdMonthlyEstimate, householdForecast, householdWeekSummary } from '../engine/household.js';
 import { isConsumed, isSkipped } from '../engine/calc.js';
 import { MEAL_SLOTS, SLOT_LABELS } from '../data/plan.js';
+import { systemConsistencyReport } from '../engine/consistency.js';
 
 // Bilancio reale della giornata: assunte finora (pasti consumati al netto degli avanzi
 // + quello mangiato fuori) e proiezione a fine giornata se completi i pasti in programma.
@@ -21,16 +22,20 @@ export function renderDashboard(container) {
   const day = state.plan[d];
   const totals = weekTotals(week);
   const hhSummary = householdWeekSummary(week);
-  const combinedBudget = state.settings.budget + hhSummary.total;
-  const spentTot = totals.foodBought + hhSummary.bought;
-  const remain = Math.max(0, combinedBudget - spentTot);
-  const budgetPct = pct(spentTot, combinedBudget);
+  const budget = foodBudgetStatus(totals.foodProjected);
+  const rawBudgetPct = budget.max > 0 ? Math.round((totals.foodProjected / budget.max) * 100) : 0;
+  const budgetPct = Math.max(0, Math.min(100, rawBudgetPct));
+  const budgetDeltaLabel = budget.band === 'danger' ? 'sforamento tetto'
+    : budget.band === 'warn' ? 'oltre target' : 'margine sul target';
+  const budgetDelta = budget.band === 'danger' ? budget.overMax
+    : budget.band === 'warn' ? budget.overTarget : Math.max(0, budget.targetHeadroom);
   const alerts = stockAlerts(week);
   const hhDue = householdDue(week).filter(x => x.inWeek || x.overdue);
   const diet = weekDietSummary(week);
   const kf = kcalToday('f'), ke = kcalToday('e');
   const skips = skipSummary(week);
   const forecast = householdForecast(21).slice(0, 4);
+  const consistency = systemConsistencyReport(week);
 
   container.innerHTML = `
     <div class="row between" style="margin-bottom:12px">
@@ -45,18 +50,20 @@ export function renderDashboard(container) {
     <div class="card" style="background:linear-gradient(135deg,var(--accent-soft),var(--surface))">
       <div class="row between">
         <div>
-          <div class="faint">BUDGET SETTIMANA (alimenti + casa &amp; persona)</div>
-          <div class="amount" style="font-size:1.9rem;font-weight:900;color:var(--accent)">${eur(spentTot)} <span class="muted" style="font-size:1rem;font-weight:700">/ ${eur(combinedBudget)}</span></div>
+          <div class="faint">BUDGET ALIMENTARE SETTIMANA</div>
+          <div class="amount" style="font-size:1.9rem;font-weight:900;color:var(--accent)">${eur(totals.foodProjected)} <span class="muted" style="font-size:1rem;font-weight:700">proiezione · tetto ${eur(budget.max)}</span></div>
         </div>
         <div style="text-align:right">
-          <div class="faint">rimangono</div>
-          <div style="font-size:1.3rem;font-weight:850;color:${remain <= 0 ? 'var(--danger)' : 'var(--text)'}">${eur(remain)}</div>
+          <div class="faint">${budgetDeltaLabel}</div>
+          <div style="font-size:1.3rem;font-weight:850;color:${budget.band === 'danger' ? 'var(--danger)' : 'var(--text)'}">${eur(budgetDelta)}</div>
         </div>
       </div>
-      <div class="progress ${budgetPct >= 100 ? 'danger' : budgetPct >= 85 ? 'warn' : ''}" style="margin-top:10px"><i style="width:${budgetPct}%"></i></div>
+      <div class="progress ${budget.band === 'danger' ? 'danger' : budget.band === 'warn' ? 'warn' : ''}" style="margin-top:10px"><i style="width:${budgetPct}%"></i></div>
       <div class="budget-figures">
-        <div class="f-item">Alimenti<b>${eur(totals.foodBought)} / ${eur(totals.food)}</b></div>
-        <div class="f-item">Casa &amp; persona<b>${eur(hhSummary.bought)} / ${eur(hhSummary.total)}</b></div>
+        <div class="f-item">Speso reale<b>${eur(totals.foodActual)}</b></div>
+        <div class="f-item">Ancora da comprare<b>${eur(totals.foodRemaining)}</b></div>
+        <div class="f-item">Target / tetto<b>${eur(budget.target)} / ${eur(budget.max)}</b></div>
+        <div class="f-item">Casa &amp; persona (separata)<b>${eur(hhSummary.bought)} / ${eur(hhSummary.total)}</b></div>
       </div>
     </div>
 
@@ -91,6 +98,13 @@ export function renderDashboard(container) {
         </div>
       </div>
     </div>
+
+    ${consistency.issues.length ? `
+      <div class="notice ${consistency.ok ? 'warn' : 'danger'}" style="margin-top:12px">
+        <div><b>${consistency.ok ? 'Dati da completare' : 'Coerenza da ripristinare'}</b></div>
+        <div style="font-size:.82rem;margin-top:4px">${consistency.issues.slice(0, 4).map(x => esc(x.message)).join(' / ')}</div>
+        <button class="btn secondary small" style="margin-top:8px" data-goto="pantry">Controlla i dati &rarr;</button>
+      </div>` : ''}
 
     <div class="grid cols-2" style="margin-top:12px">
       <div class="card">
