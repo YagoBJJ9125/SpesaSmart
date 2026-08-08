@@ -1,7 +1,7 @@
 // Controlli non distruttivi sulle fonti condivise. Nessuna correzione viene
 // inventata: quando un dato non puo essere coerente, l'app lo segnala.
 import { state, product } from '../core/store.js';
-import { currentWeek, todayDayIndex, weekTotals, shoppingRows } from './planner.js';
+import { currentWeek, todayDayIndex, weekTotals, shoppingRows, weekCoverage, mealMoment } from './planner.js';
 import { householdWeekSummary } from './household.js';
 import { thawAgenda } from './freezer.js';
 import { prepAgenda } from './prep.js';
@@ -57,6 +57,16 @@ export function systemConsistencyReport(week = currentWeek()) {
     }
   }
 
+  for (let dayIdx = 0; dayIdx < (state.plan || []).length; dayIdx++) {
+    for (const [slot, profiles] of Object.entries(state.plan[dayIdx]?.meals || {})) for (const [person, meal] of Object.entries(profiles || {})) {
+      for (const [pid, qty] of Object.entries(meal?.servedIngredients || {})) {
+        if (!product(pid) || !Number.isFinite(+qty) || +qty < 0) {
+          issues.push(issue('danger', 'served-ingredient', 'Una ripartizione automatica contiene un ingrediente o una quantità non validi.', { dayIdx, slot, person, pid, qty }));
+        }
+      }
+    }
+  }
+
   for (const [kind, ledger] of [
     ['spesa alimentare', state.purchaseLog || []],
     ['spesa casa e persona', state.household?.purchaseLog || []],
@@ -80,6 +90,18 @@ export function systemConsistencyReport(week = currentWeek()) {
   const household = householdWeekSummary(week);
   if (cents(household.actual) + cents(household.remaining) !== cents(household.projected)) {
     issues.push(issue('danger', 'household-projection', 'Casa e persona: speso + residuo non coincide con la proiezione.', { week }));
+  }
+
+  if (state.shoppingTrips?.[week]?.confirmedAt) {
+    const coverage = weekCoverage(week).coverage;
+    const now = new Date();
+    for (const [key, value] of Object.entries(coverage)) {
+      const [dayRaw, slot, person] = key.split(':');
+      if (value.status !== 'missing' || !(mealMoment(+dayRaw, slot) > now)) continue;
+      if (!state.plan[+dayRaw]?.meals?.[slot]?.[person]?.stockBlocked) {
+        issues.push(issue('danger', 'uncovered-meal', 'La spesa è chiusa ma un pasto futuro non coperto risulta ancora fattibile.', { key }));
+      }
+    }
   }
 
   const day = todayDayIndex();

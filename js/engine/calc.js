@@ -22,14 +22,6 @@ export function recipeNutrition(recipe, scale = 1) {
   return out;
 }
 
-// Fattore di scala delle porzioni per uno slot: distribuisce le kcal extra impostate.
-export function slotScale(person, slot, baseKcal) {
-  const extra = person === 'f' ? state.settings.extraKcalF : state.settings.extraKcalE;
-  const targetSlot = person === 'f' ? state.settings.extraSlotF : state.settings.extraSlotE;
-  if (!extra || extra <= 0 || slot !== targetSlot || !baseKcal) return 1;
-  return Math.min(2.5, (baseKcal + extra) / baseKcal);
-}
-
 export function mealKey(dayIdx, slot, person) { return `${dayIdx}:${slot}:${person}`; }
 
 export function isConsumed(dayIdx, slot, person) {

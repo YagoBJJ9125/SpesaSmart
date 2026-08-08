@@ -1,5 +1,5 @@
 {
-  "version": "15.9.0",
+  "version": "15.10.0",
   "name": "SpesaSmart modulare",
-  "notes": "Dispensa e ricette coordinate: prodotti manuali, portate separate, scorciatoie per le scorte, spesa con storico reale e proiezione dinamica, Segretario vincolato alle disponibilita."
+  "notes": "Piano vincolato alle scorte reali: ricalcolo automatico a ogni variazione, ripartizione equa tra profili, prodotti manuali equivalenti integrati e pasti impossibili bloccati dopo la spesa. Rimossa la sezione apporto calorico extra."
 }

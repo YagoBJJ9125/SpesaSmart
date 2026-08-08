@@ -1,6 +1,6 @@
 // Motore del piano: date, fabbisogni, copertura dispensa, lista spesa, proiezioni.
 import { state, product, addStock, setStock } from '../core/store.js';
-import { recipeNutrition, slotScale, mealKey, isConsumed, isSkipped, isPending } from './calc.js';
+import { recipeNutrition, mealKey, isConsumed, isSkipped, isPending } from './calc.js';
 import { MEAL_SLOTS } from '../data/plan.js';
 import { SLOT_HOURS } from '../data/freezer.js';
 import { SUB_GROUPS } from '../data/products.js';
@@ -153,24 +153,21 @@ export function mealRecipe(dayIdx, slot, person) {
 
 function scaledRecipeIngredients(recipe, slot, person) {
   if (!recipe) return {};
-  const base = recipeNutrition(recipe, 1).kcal;
-  const scale = slotScale(person, slot, base);
   const out = {};
-  for (const [pid, q] of Object.entries(recipeIngredientTotals(recipe))) out[pid] = Math.round(q * scale);
+  for (const [pid, q] of Object.entries(recipeIngredientTotals(recipe))) out[pid] = Math.round(q);
   return out;
 }
 
 // Ingredienti di un pasto con scala kcal applicata: {pid: qty}
 export function mealIngredients(dayIdx, slot, person) {
+  const meal = state.plan[dayIdx]?.meals?.[slot]?.[person];
+  if (meal?.servedIngredients && typeof meal.servedIngredients === 'object') return { ...meal.servedIngredients };
   const r = mealRecipe(dayIdx, slot, person);
   return scaledRecipeIngredients(r, slot, person);
 }
 
 export function mealKcal(dayIdx, slot, person) {
-  const r = mealRecipe(dayIdx, slot, person);
-  if (!r) return 0;
-  const base = recipeNutrition(r, 1);
-  return Math.round(base.kcal * slotScale(person, slot, base.kcal));
+  return Math.round(mealNutrition(dayIdx, slot, person).kcal);
 }
 
 // Valori nutrizionali e costo del pasto come viene effettivamente servito,
@@ -178,8 +175,9 @@ export function mealKcal(dayIdx, slot, person) {
 export function mealNutrition(dayIdx, slot, person) {
   const r = mealRecipe(dayIdx, slot, person);
   if (!r) return { kcal: 0, protein: 0, carbs: 0, fiber: 0, satFat: 0, cost: 0 };
-  const base = recipeNutrition(r, 1);
-  return recipeNutrition(r, slotScale(person, slot, base.kcal));
+  const meal = state.plan[dayIdx]?.meals?.[slot]?.[person];
+  if (meal?.servedIngredients) return recipeNutrition({ ingredients: meal.servedIngredients }, 1);
+  return recipeNutrition(r, 1);
 }
 
 // Momento reale del pasto. Lo storico si può sempre ricostruire; oggi lasciamo
@@ -410,6 +408,205 @@ export function rebalanceMealVariety(fromDayIdx = todayDayIndex(), now = new Dat
   return { swaps: changes.length, changes, remaining };
 }
 
+// Ricalcolo materiale del piano. Lo stock viene assegnato una sola volta, in ordine
+// cronologico e con scelta congiunta dei due profili: nessun grammo viene promesso a
+// due pasti diversi. I contorni condivisi (es. insalata) possono essere ripartiti.
+const FLEXIBLE_SHARED_PRODUCTS = new Set(['salad']);
+
+function comparableFoodName(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function refreshAutomaticPantrySubstitutions(week) {
+  if (!state.autoPantrySubstitutions) state.autoPantrySubstitutions = {};
+  if (!state.substitutions[week]) state.substitutions[week] = {};
+  const previous = state.autoPantrySubstitutions[week] || {};
+  for (const [from, to] of Object.entries(previous)) if (state.substitutions[week][from] === to) delete state.substitutions[week][from];
+  const inferred = {};
+  const manual = state.products.filter(p => p.manual && !p.archived && (state.pantry[p.id] || 0) > 0);
+  for (const base of state.products.filter(p => !p.manual && !p.archived && (state.pantry[p.id] || 0) <= 0)) {
+    if (state.substitutions[week][base.id]) continue;
+    const baseSemantic = foodSemanticId(base.id);
+    const baseName = comparableFoodName(base.name);
+    const match = manual.find(p => {
+      const manualName = comparableFoodName(p.name);
+      return p.unit === base.unit && (
+      (baseSemantic && foodSemanticId(p.id) === baseSemantic)
+      || (baseName.length >= 4 && manualName.length >= 4 && (manualName.includes(baseName) || baseName.includes(manualName)))
+      );
+    });
+    if (!match) continue;
+    state.substitutions[week][base.id] = match.id;
+    inferred[base.id] = match.id;
+  }
+  state.autoPantrySubstitutions[week] = inferred;
+  return JSON.stringify(previous) === JSON.stringify(inferred) ? 0 : Math.max(1, Object.keys(inferred).length);
+}
+
+function stockRequest(recipe, slot, person, week) {
+  const original = scaledRecipeIngredients(recipe, slot, person);
+  const effective = {};
+  for (const [pid0, qty] of Object.entries(original)) {
+    const pid = effectivePid(pid0, week);
+    effective[pid] = (effective[pid] || 0) + qty;
+  }
+  return { original, effective };
+}
+
+function candidateRecipes(dayIdx, slot, person, now) {
+  const current = mealRecipe(dayIdx, slot, person);
+  if (!current) return [];
+  const currentId = state.plan[dayIdx].meals[slot][person].recipe;
+  const targetKcal = recipeNutrition(current, 1).kcal;
+  return Object.entries(state.recipes)
+    .filter(([, recipe]) => recipe.cat === current.cat && recipe.profile === person
+      && !mealVarietyConflict(dayIdx, slot, person, recipe, null, now))
+    .map(([id, recipe]) => ({ id, recipe, kcalGap: Math.abs(recipeNutrition(recipe, 1).kcal - targetKcal) }))
+    .sort((a, b) => (a.id === currentId ? -1 : b.id === currentId ? 1 : 0)
+      || a.kcalGap - b.kcalGap || a.recipe.name.localeCompare(b.recipe.name))
+    .slice(0, 24);
+}
+
+function exactPairChoice(dayIdx, slot, people, stock, now) {
+  const week = weekOfDay(dayIdx);
+  const lists = people.map(person => candidateRecipes(dayIdx, slot, person, now));
+  if (lists.some(list => !list.length)) return null;
+  let best = null;
+  const visit = (idx, picked) => {
+    if (idx < lists.length) {
+      for (const candidate of lists[idx]) visit(idx + 1, [...picked, candidate]);
+      return;
+    }
+    const total = {};
+    const requests = picked.map((candidate, i) => stockRequest(candidate.recipe, slot, people[i], week));
+    for (const request of requests) for (const [pid, qty] of Object.entries(request.effective)) total[pid] = (total[pid] || 0) + qty;
+    if (Object.entries(total).some(([pid, qty]) => (stock[pid] || 0) < qty)) return;
+    const changes = picked.reduce((n, candidate, i) => n + (candidate.id !== state.plan[dayIdx].meals[slot][people[i]].recipe ? 1 : 0), 0);
+    const score = changes * 100000 + picked.reduce((n, candidate) => n + candidate.kcalGap, 0);
+    if (!best || score < best.score) best = { picked, requests, total, score };
+  };
+  visit(0, []);
+  return best;
+}
+
+function fairCurrentChoice(dayIdx, slot, people, stock) {
+  if (people.length !== 2) return null;
+  const week = weekOfDay(dayIdx);
+  const picked = people.map(person => ({
+    id: state.plan[dayIdx].meals[slot][person].recipe,
+    recipe: mealRecipe(dayIdx, slot, person),
+  }));
+  if (picked.some(x => !x.recipe)) return null;
+  const requests = picked.map((x, i) => stockRequest(x.recipe, slot, people[i], week));
+  const totals = {};
+  for (const request of requests) for (const [pid, qty] of Object.entries(request.effective)) totals[pid] = (totals[pid] || 0) + qty;
+  const served = requests.map(r => ({ ...r.original }));
+  for (const [pid, need] of Object.entries(totals)) {
+    const have = Math.max(0, stock[pid] || 0);
+    if (have >= need) continue;
+    const contributors = [];
+    for (let i = 0; i < requests.length; i++) {
+      for (const [pid0, qty] of Object.entries(requests[i].original)) {
+        if (effectivePid(pid0, week) === pid && qty > 0) contributors.push({ i, pid0, qty });
+      }
+    }
+    if (!(have > 0) || contributors.some(x => !FLEXIBLE_SHARED_PRODUCTS.has(x.pid0))) return null;
+    const wanted = people.map((_, i) => contributors.filter(x => x.i === i).reduce((s, x) => s + x.qty, 0));
+    let left = Math.round(have);
+    const assigned = [0, 0];
+    while (left > 0 && (assigned[0] < wanted[0] || assigned[1] < wanted[1])) {
+      const i = assigned[0] <= assigned[1] ? (assigned[0] < wanted[0] ? 0 : 1) : (assigned[1] < wanted[1] ? 1 : 0);
+      assigned[i]++; left--;
+    }
+    for (let i = 0; i < 2; i++) {
+      let remaining = assigned[i];
+      const own = contributors.filter(x => x.i === i);
+      for (let j = 0; j < own.length; j++) {
+        const qty = j === own.length - 1 ? remaining : Math.min(remaining, Math.round(assigned[i] * own[j].qty / Math.max(1, wanted[i])));
+        served[i][own[j].pid0] = qty;
+        remaining -= qty;
+      }
+    }
+  }
+  const total = {};
+  for (let i = 0; i < served.length; i++) for (const [pid0, qty] of Object.entries(served[i])) {
+    const pid = effectivePid(pid0, week);
+    total[pid] = (total[pid] || 0) + qty;
+  }
+  return { picked, requests: served.map((original, i) => ({ original, effective: stockRequest({ ingredients: original }, slot, people[i], week).effective })), total, score: 0 };
+}
+
+function stockMissingForCurrent(dayIdx, slot, person, stock) {
+  const req = stockRequest(mealRecipe(dayIdx, slot, person), slot, person, weekOfDay(dayIdx)).effective;
+  return Object.entries(req).filter(([pid, qty]) => (stock[pid] || 0) < qty).map(([pid, qty]) => ({
+    pid, name: product(pid)?.name || pid, need: qty, have: Math.max(0, stock[pid] || 0), missing: Math.max(0, qty - (stock[pid] || 0)),
+  }));
+}
+
+export function reconcilePlanToPantry(fromDayIdx = todayDayIndex(), now = new Date()) {
+  const startDay = Math.max(0, fromDayIdx);
+  const week = weekOfDay(startDay);
+  const trip = shoppingTrip(week);
+  const hasStock = Object.values(state.pantry || {}).some(qty => +qty > 0);
+  const hasPurchases = (state.purchaseLog || []).some(line => +line.week === week && (line.totalCents > 0 || line.cost > 0));
+  if (!trip.confirmed && !hasStock && !hasPurchases) return { changed: false, changes: [], blocked: [], startDay, endDay: startDay };
+  const inferredSubstitutions = refreshAutomaticPantrySubstitutions(week);
+  const endDay = Math.min(state.plan.length - 1, trip.confirmed ? week * 7 - 1 : startDay + 1);
+  if (!state.stockPlanBaseline || typeof state.stockPlanBaseline !== 'object') state.stockPlanBaseline = {};
+
+  for (const [key, recipeId] of Object.entries(state.stockPlanBaseline)) {
+    const [dayRaw, slot, person] = key.split(':');
+    const dayIdx = +dayRaw;
+    const meal = state.plan[dayIdx]?.meals?.[slot]?.[person];
+    if (meal && dayIdx >= startDay && dayIdx <= endDay && isPending(dayIdx, slot, person) && state.recipes[recipeId]) meal.recipe = recipeId;
+    if (dayIdx >= startDay && dayIdx <= endDay) delete state.stockPlanBaseline[key];
+  }
+  for (let dayIdx = startDay; dayIdx <= endDay; dayIdx++) for (const slot of MEAL_SLOTS) for (const person of ['f', 'e']) {
+    const meal = state.plan[dayIdx]?.meals?.[slot]?.[person];
+    if (meal && isPending(dayIdx, slot, person)) { delete meal.servedIngredients; delete meal.stockBlocked; }
+  }
+
+  const stock = Object.fromEntries(state.products.map(p => [p.id, Math.max(0, Math.round(state.pantry[p.id] || 0))]));
+  const changes = [];
+  const blocked = [];
+  for (let dayIdx = startDay; dayIdx <= endDay; dayIdx++) for (const slot of MEAL_SLOTS) {
+    const moment = mealMoment(dayIdx, slot);
+    if (!moment || moment <= now) continue;
+    const people = ['f', 'e'].filter(person => isPending(dayIdx, slot, person));
+    if (!people.length) continue;
+    const choice = exactPairChoice(dayIdx, slot, people, stock, now) || fairCurrentChoice(dayIdx, slot, people, stock);
+    if (!choice) {
+      for (const person of people) {
+        const meal = state.plan[dayIdx].meals[slot][person];
+        const missing = stockMissingForCurrent(dayIdx, slot, person, stock);
+        meal.stockBlocked = { missing };
+        blocked.push({ dayIdx, slot, person, missing });
+      }
+      continue;
+    }
+    for (let i = 0; i < people.length; i++) {
+      const person = people[i];
+      const meal = state.plan[dayIdx].meals[slot][person];
+      const key = autoPlanKey(dayIdx, slot, person);
+      const nextId = choice.picked[i].id;
+      const served = choice.requests[i].original;
+      const base = scaledRecipeIngredients(choice.picked[i].recipe, slot, person);
+      const adjusted = JSON.stringify(served) !== JSON.stringify(base);
+      if (nextId !== meal.recipe || adjusted) {
+        if (!state.stockPlanBaseline[key]) state.stockPlanBaseline[key] = meal.recipe;
+        const from = meal.recipe;
+        meal.recipe = nextId;
+        if (adjusted) meal.servedIngredients = served;
+        changes.push({ dayIdx, slot, person, from, to: nextId, adjusted });
+      }
+    }
+    for (const [pid, qty] of Object.entries(choice.total)) stock[pid] = Math.max(0, (stock[pid] || 0) - qty);
+  }
+  if (changes.length || blocked.length || inferredSubstitutions) invalidateShoppingPlan([week]);
+  return { changed: changes.length > 0 || inferredSubstitutions > 0, changes, blocked, inferredSubstitutions, startDay, endDay };
+}
+
 // --- fabbisogno settimanale -------------------------------------------------
 // Ritorna il fabbisogno dei pasti ancora in gioco della settimana: esclude sia quelli
 // già consumati sia quelli saltati (mangiati fuori), che non toccano la dispensa.
@@ -445,6 +642,11 @@ export function weekCoverage(week) {
       for (const person of ['f', 'e']) {
         const key = mealKey(d, slot, person);
         if (!isPending(d, slot, person)) continue;
+        const blocked = state.plan[d]?.meals?.[slot]?.[person]?.stockBlocked;
+        if (blocked) {
+          coverage[key] = { status: 'missing', missing: blocked.missing || [] };
+          continue;
+        }
         const ing = mealIngredients(d, slot, person);
         const required = {};
         for (const [pid0, q] of Object.entries(ing)) {
@@ -1081,9 +1283,14 @@ export function swapMeals(dayA, slotA, personA, dayB, slotB, personB) {
   if (!state.autoPlanBaseline) state.autoPlanBaseline = {};
   delete state.autoPlanBaseline[autoPlanKey(dayA, slotA, personA)];
   delete state.autoPlanBaseline[autoPlanKey(dayB, slotB, personB)];
+  if (!state.stockPlanBaseline) state.stockPlanBaseline = {};
+  delete state.stockPlanBaseline[autoPlanKey(dayA, slotA, personA)];
+  delete state.stockPlanBaseline[autoPlanKey(dayB, slotB, personB)];
   const a = state.plan[dayA].meals[slotA][personA];
   const b = state.plan[dayB].meals[slotB][personB];
   const t = a.recipe; a.recipe = b.recipe; b.recipe = t;
+  delete a.servedIngredients; delete a.stockBlocked;
+  delete b.servedIngredients; delete b.stockBlocked;
   invalidateShoppingPlan([weekOfDay(dayA), weekOfDay(dayB)]);
   const repair = rebalanceMealVariety(Math.min(dayA, dayB));
   return { ok: true, repair };
@@ -1120,7 +1327,12 @@ export function copyMeal(dayIdx, slot, fromPerson, toPerson) {
 }
 
 export function setMealRecipe(dayIdx, slot, person, recipeId) {
-  if (state.recipes[recipeId]) state.plan[dayIdx].meals[slot][person].recipe = recipeId;
+  if (state.recipes[recipeId]) {
+    const meal = state.plan[dayIdx].meals[slot][person];
+    meal.recipe = recipeId;
+    delete meal.servedIngredients;
+    delete meal.stockBlocked;
+  }
 }
 
 // Cambia la ricetta di un pasto tenendo allineata la dispensa: se il pasto risultava
@@ -1135,6 +1347,8 @@ export function changeMealRecipe(dayIdx, slot, person, recipeId, now = new Date(
   const planKey = autoPlanKey(dayIdx, slot, person);
   const oldAutoBaseline = state.autoPlanBaseline[planKey];
   delete state.autoPlanBaseline[planKey];
+  if (!state.stockPlanBaseline) state.stockPlanBaseline = {};
+  delete state.stockPlanBaseline[planKey];
   const wasConsumed = isConsumed(dayIdx, slot, person);
   const preservedPortions = wasConsumed
     ? recordedPortions(dayIdx, slot, person, state.mealConsumption[mealKey(dayIdx, slot, person)])
@@ -1223,6 +1437,7 @@ export function pruneCustomRecipes() {
   // Anche una ricetta temporaneamente sostituita dal ripianificatore deve restare:
   // serve per poter annullare il fatto che ha provocato il cambio automatico.
   for (const id of Object.values(state.autoPlanBaseline || {})) if (id) used.add(id);
+  for (const id of Object.values(state.stockPlanBaseline || {})) if (id) used.add(id);
   for (const rec of Object.values(state.mealConsumption || {})) if (rec.autoBaseline) used.add(rec.autoBaseline);
   for (const [id, r] of Object.entries(state.recipes)) {
     if (r.custom && !used.has(id)) delete state.recipes[id];

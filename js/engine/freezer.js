@@ -93,6 +93,7 @@ export function materialLedger(fromDayIdx, horizonDays = 3, now = new Date()) {
       if (eatAt < now) continue;
       for (const person of ['f', 'e']) {
         if (!isPending(dayIdx, slot, person)) continue;
+        if (state.plan[dayIdx]?.meals?.[slot]?.[person]?.stockBlocked) continue;
         const required = {};
         for (const [originalPid, qty] of Object.entries(mealIngredients(dayIdx, slot, person))) {
           const pid = effectivePid(originalPid, weekOfDay(dayIdx));

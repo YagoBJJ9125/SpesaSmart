@@ -1,10 +1,10 @@
 // Entry point: inizializza stato, tema, router fra le viste, auto-update.
 import { state, loadState, save } from './core/store.js';
-import { $, $$, toast } from './core/dom.js';
+import { $, $$ } from './core/dom.js';
 import { initUpdater } from './core/updater.js';
 import { APP_VERSION } from './core/version.js';
 import { initPrepNotifications } from './core/notifications.js';
-import { rebalanceMealVariety } from './engine/planner.js';
+import { rebalanceMealVariety, reconcilePlanToPantry } from './engine/planner.js';
 
 import { renderDashboard } from './views/dashboard.js';
 import { renderPlanner } from './views/planner.js';
@@ -26,7 +26,8 @@ const VIEWS = {
 
 loadState();
 const varietyRepair = rebalanceMealVariety();
-if (varietyRepair.swaps) save();
+const stockRepair = reconcilePlanToPantry();
+if (varietyRepair.swaps || stockRepair.changed || stockRepair.blocked.length) save();
 applyTheme();
 
 export function rerender() {
@@ -34,6 +35,20 @@ export function rerender() {
   const el = $('#view-' + view);
   if (el && VIEWS[view]) VIEWS[view](el);
 }
+
+// Acquisti, consumi e correzioni manuali possono cambiare molte righe insieme.
+// Un solo ricalcolo a fine transazione riallinea piano, spesa e Segretario.
+let pantryReconcileQueued = false;
+window.addEventListener('spesasmart:pantry-changed', () => {
+  if (pantryReconcileQueued) return;
+  pantryReconcileQueued = true;
+  queueMicrotask(() => {
+    pantryReconcileQueued = false;
+    const result = reconcilePlanToPantry();
+    if (result.changed || result.blocked.length) save();
+    rerender();
+  });
+});
 
 export function goTo(view) {
   if (!VIEWS[view]) return;

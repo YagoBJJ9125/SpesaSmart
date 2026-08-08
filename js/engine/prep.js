@@ -82,6 +82,7 @@ export function prepTasks(fromDayIdx, horizonDays = 2, now = new Date()) {
     for (const slot of MEAL_SLOTS) {
       for (const person of ['f', 'e']) {
         if (!isPending(dayIdx, slot, person)) continue;
+        if (state.plan[dayIdx]?.meals?.[slot]?.[person]?.stockBlocked) continue;
         const recipe = mealRecipe(dayIdx, slot, person);
         if (!recipe) continue;
         const instructions = recipeInstructions(recipe).join(' ');

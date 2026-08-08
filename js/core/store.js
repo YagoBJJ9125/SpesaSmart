@@ -31,10 +31,6 @@ export const DEFAULT_SETTINGS = {
   targetProteinE: 85,
   targetFiber: 25,
   dailyWaterMl: 2500,
-  extraKcalF: 0,              // kcal extra al giorno da distribuire
-  extraKcalE: 0,
-  extraSlotF: 'lunch',        // dove finiscono le kcal extra
-  extraSlotE: 'snackPM',
   prepNotifications: false,   // promemoria locali per scongelamento e preparazioni
 };
 
@@ -65,6 +61,7 @@ export function defaultState() {
     recipes: clone(RECIPES),
     plan: clone(BASE_PLAN),
     autoPlanBaseline: {},                  // ricetta originaria dei soli cambi automatici futuri
+    stockPlanBaseline: {},                 // ricetta originaria dei cambi automatici dovuti alla dispensa
     pantry,                              // {pid: qty in g/ml/pz}
     pantryExpected: {},                  // valore atteso calcolato dall'app (guardia modifiche)
     purchaseLog: [],                     // [{pid, qty, at, week}] acquisti registrati
@@ -73,6 +70,7 @@ export function defaultState() {
     mealSkips: {},                       // {'day:slot:person': {at, reason, recipe, kcal, cost}} pasti non fatti in casa
     leftovers: [],                       // [{id, pid, qty, dayIdx, slot, person, at, fromISO}] ingredienti avanzati da un pasto
     substitutions: {},                   // {[week]: {origPid: newPid}}
+    autoPantrySubstitutions: {},          // sostituzioni inferite da prodotti manuali realmente disponibili
     packOverrides: {},                   // {[week]: {rowKey: packs}}
     rowOverrides: {},                    // {[week]: {rowKey: {packQty, price}}} formato/prezzo reali trovati al supermercato
     shoppingStatus: {},                  // {[week]: {rowKey: 'todo'|'bought'}}
@@ -281,6 +279,11 @@ function hydrate(s) {
   const out = { ...base, ...s };
   out.dataSchemaVersion = DATA_SCHEMA_VERSION;
   out.settings = { ...base.settings, ...(s.settings || {}) };
+  // Funzione rimossa: vecchi backup non devono continuare a riscalare porzioni e spesa.
+  delete out.settings.extraKcalF;
+  delete out.settings.extraKcalE;
+  delete out.settings.extraSlotF;
+  delete out.settings.extraSlotE;
   out.household = { ...base.household, ...(s.household || {}) };
   out.household.items = { ...base.household.items, ...(s.household?.items || {}) };
   out.household.purchaseLog = Array.isArray(s.household?.purchaseLog) ? s.household.purchaseLog : [];
@@ -478,8 +481,12 @@ export function archiveManualProduct(pid) {
 
 // Registra una variazione di dispensa decisa dall'app (acquisto o consumo): allinea anche il valore atteso.
 export function setStock(pid, qty) {
+  const before = Math.max(0, Math.round(state.pantry[pid] || 0));
   state.pantry[pid] = Math.max(0, Math.round(qty));
   state.pantryExpected[pid] = state.pantry[pid];
+  if (before !== state.pantry[pid] && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('spesasmart:pantry-changed', { detail: { pid, before, after: state.pantry[pid] } }));
+  }
 }
 
 export function addStock(pid, delta) {

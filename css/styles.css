@@ -267,19 +267,6 @@ html[data-theme="dark"] .missing-list, @media (prefers-color-scheme:dark){.missi
 .meal-card.skipped{opacity:.6;filter:grayscale(.35)}
 .meal-card.skipped .rname{text-decoration:line-through}
 .coverage-row.skip{color:var(--text-muted)}
-.extra-chip{background:var(--warn-soft);color:var(--warn);border-radius:99px;padding:1px 8px;font-weight:800}
-
-/* ---------- kcal extra: bozza e conferma ---------- */
-.kcal-extra-box{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
-.extra-card.dirty{border-color:var(--warn);box-shadow:var(--shadow-md)}
-.extra-person{border:1px solid var(--border-soft);border-radius:14px;padding:11px;background:var(--surface-2)}
-.extra-head{font-size:.74rem;text-transform:uppercase;letter-spacing:.04em;font-weight:850;color:var(--text-muted);margin-bottom:8px}
-.extra-fields{display:grid;grid-template-columns:minmax(90px,1fr) minmax(110px,1.3fr);gap:8px}
-.extra-effect{margin-top:9px;font-size:.78rem;line-height:1.4;background:var(--accent-soft);color:var(--text);border-radius:10px;padding:7px 9px}
-.extra-effect.muted{background:transparent;color:var(--text-faint);padding:2px 0}
-.extra-effect.warn{background:var(--warn-soft);color:var(--warn)}
-.extra-effect .warnline{color:var(--danger);font-weight:750}
-
 /* ---------- bilancio calorico ---------- */
 .energy-card{border-left:4px solid var(--accent)}
 .energy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px}
