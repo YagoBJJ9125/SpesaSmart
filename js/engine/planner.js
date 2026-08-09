@@ -645,11 +645,29 @@ export function reconcilePlanToPantry(fromDayIdx = todayDayIndex(), now = new Da
 // --- fabbisogno settimanale -------------------------------------------------
 // Ritorna il fabbisogno dei pasti ancora in gioco della settimana: esclude sia quelli
 // già consumati sia quelli saltati (mangiati fuori), che non toccano la dispensa.
+function weekNeedBounds(week) {
+  const weekStart = weekStartISO(week);
+  const weekEnd = addDays(weekStart, 7);
+  const trip = shoppingTrip(week);
+  const today = todayISO();
+  const active = today >= trip.date && today < trip.nextDate && today >= weekStart && today < weekEnd;
+  const fromISO = active ? today : weekStart;
+  const toISO = active ? (trip.nextDate < weekEnd ? trip.nextDate : weekEnd) : weekEnd;
+  return {
+    fromISO,
+    toISO,
+    fromDay: Math.max(0, dayIndexForISO(fromISO)),
+    toDay: Math.min(28, dayIndexForISO(toISO)),
+  };
+}
+
 export function weekNeeds(week) {
   const needs = {};
+  const bounds = weekNeedBounds(week);
+  const days = Math.max(0, bounds.toDay - bounds.fromDay);
   // Acqua: 2 L per persona al giorno, indipendente dai pasti saltati.
-  needs.water = Math.max(0, Math.round((state.settings.dailyWaterMl || 2000) * 2 * 7));
-  for (let d = (week - 1) * 7; d < week * 7; d++) {
+  needs.water = Math.max(0, Math.round((state.settings.dailyWaterMl || 2000) * 2 * days));
+  for (let d = bounds.fromDay; d < bounds.toDay; d++) {
     for (const slot of MEAL_SLOTS) {
       for (const person of ['f', 'e']) {
         if (!isPending(d, slot, person)) continue;

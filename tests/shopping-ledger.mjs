@@ -14,7 +14,8 @@ const store = await import('../js/core/store.js');
 const planner = await import('../js/engine/planner.js');
 
 store.loadState();
-store.state.settings.planStartDate = '2026-08-08';
+store.state.settings.planStartDate = '2026-08-09';
+store.state.shoppingTrips[1] = { date: '2026-08-09', nextDate: '2026-08-16' };
 store.state.settings.budget = 90;
 store.state.settings.budgetMax = 100;
 assert(store.state.settings.dailyWaterMl === 2000, 'L’obiettivo acqua non è 2 L per persona.');

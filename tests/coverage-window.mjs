@@ -34,6 +34,7 @@ store.state.shoppingTrips[1] = { date: '2026-08-06', nextDate: '2026-08-13', con
 const fromToday = planner.weekCoverageSummary(1, '2026-08-09');
 assert(fromToday.fromISO === '2026-08-09' && fromToday.toISO === '2026-08-13', 'Finestra del giro errata.');
 assert(fromToday.missing.length === 0, 'Il pasto già trascorso è stato contato nella mancanza residua.');
+assert(planner.weekNeeds(1).bread === 100, 'Il fabbisogno generale non segue la finestra residua.');
 
 const wholeTrip = planner.weekCoverageSummary(1, '2026-08-06');
 assert(wholeTrip.missing.some(row => row.pid === 'bread' && row.missing === 100), 'Il controllo dell’intero giro non rileva la quantità attesa.');

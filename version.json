@@ -1,5 +1,5 @@
 {
-  "version": "15.13.0",
+  "version": "15.14.0",
   "name": "SpesaSmart modulare",
-  "notes": "Copertura dispensa calcolata dal giorno corrente fino al prossimo giro spesa."
+  "notes": "Fabbisogno, acqua, spesa e budget calcolati dal giorno corrente fino al prossimo giro spesa."
 }
