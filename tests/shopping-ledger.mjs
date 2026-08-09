@@ -17,9 +17,13 @@ store.loadState();
 store.state.settings.planStartDate = '2026-08-08';
 store.state.settings.budget = 90;
 store.state.settings.budgetMax = 100;
+assert(store.state.settings.dailyWaterMl === 2000, 'L’obiettivo acqua non è 2 L per persona.');
+assert(planner.weekNeeds(1).water === 28000, 'Il fabbisogno settimanale acqua non è 28 L.');
+const waterRow = planner.shoppingRows(1).find(row => row.pid === 'water' && row.kind === 'plan');
+assert(waterRow && waterRow.packs === 19, 'La lista acqua non arrotonda 28 L a 19 bottiglie da 1,5 L.');
 
 // Riproduzione reale del bug: le prime otto righe del menu iniziale valgono €21,47.
-const boughtRows = planner.shoppingRows(1).filter(row => row.kind === 'plan' && row.packs > 0).slice(0, 8);
+const boughtRows = planner.shoppingRows(1).filter(row => row.kind === 'plan' && row.pid !== 'water' && row.packs > 0).slice(0, 8);
 assert(boughtRows.length === 8, 'Righe insufficienti per il test contabile.');
 assert(boughtRows.reduce((sum, row) => sum + cents(row.cost), 0) === 2147,
   'Il fixture della spesa da €21,47 non corrisponde più al catalogo.');

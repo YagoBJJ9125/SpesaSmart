@@ -151,6 +151,41 @@ export function mealRecipe(dayIdx, slot, person) {
   return m ? state.recipes[m.recipe] || null : null;
 }
 
+export function mealDisplayName(dayIdx, slot, person) {
+  const meal = state.plan[dayIdx]?.meals?.[slot]?.[person];
+  const r = mealRecipe(dayIdx, slot, person);
+  return meal?.nameOverride || r?.nameOverride || r?.name || '—';
+}
+
+function recipeUsageCount(recipeId) {
+  let count = 0;
+  for (const day of state.plan) {
+    for (const slot of MEAL_SLOTS) {
+      for (const person of ['f', 'e']) {
+        if (day?.meals?.[slot]?.[person]?.recipe === recipeId) count++;
+      }
+    }
+  }
+  return count;
+}
+
+// Rinomina il pasto senza toccare ingredienti, quantità o fabbisogno.
+export function renameMeal(dayIdx, slot, person, newName) {
+  const trimmed = String(newName || '').trim();
+  if (!trimmed) return { ok: false, reason: 'Il nome non può essere vuoto.' };
+
+  const meal = state.plan[dayIdx]?.meals?.[slot]?.[person];
+  if (!meal?.recipe) return { ok: false, reason: 'Nessun pasto da rinominare.' };
+
+  const recipe = state.recipes[meal.recipe];
+  if (!recipe) return { ok: false, reason: 'Ricetta non trovata.' };
+
+  const currentName = meal.nameOverride || recipe.nameOverride || recipe.name;
+  if (trimmed === currentName) return { ok: true };
+  meal.nameOverride = trimmed;
+  return { ok: true };
+}
+
 function scaledRecipeIngredients(recipe, slot, person) {
   if (!recipe) return {};
   const out = {};
@@ -612,6 +647,8 @@ export function reconcilePlanToPantry(fromDayIdx = todayDayIndex(), now = new Da
 // già consumati sia quelli saltati (mangiati fuori), che non toccano la dispensa.
 export function weekNeeds(week) {
   const needs = {};
+  // Acqua: 2 L per persona al giorno, indipendente dai pasti saltati.
+  needs.water = Math.max(0, Math.round((state.settings.dailyWaterMl || 2000) * 2 * 7));
   for (let d = (week - 1) * 7; d < week * 7; d++) {
     for (const slot of MEAL_SLOTS) {
       for (const person of ['f', 'e']) {
@@ -1318,6 +1355,7 @@ export function copyMeal(dayIdx, slot, fromPerson, toPerson) {
     tags: [...(source.tags || [])],
     source: `Pasto copiato dal profilo ${fromPerson}`,
     custom: true,
+    library: true,
   };
   if (source.courses?.length) copied = withRecipeCourses(copied, cloneCourses(source.courses));
   state.recipes[id] = copied;
@@ -1330,6 +1368,7 @@ export function setMealRecipe(dayIdx, slot, person, recipeId) {
   if (state.recipes[recipeId]) {
     const meal = state.plan[dayIdx].meals[slot][person];
     meal.recipe = recipeId;
+    delete meal.nameOverride;
     delete meal.servedIngredients;
     delete meal.stockBlocked;
   }
@@ -1413,6 +1452,7 @@ export function saveCustomRecipe(dayIdx, slot, person, { name, ingredients, cour
     storage: base?.storage || '',
     source: 'Ricetta personalizzata',
     custom: true,
+    library: true,
   };
   if (structured) custom = withRecipeCourses(custom, structured.courses);
   state.recipes[id] = custom;
@@ -1440,7 +1480,7 @@ export function pruneCustomRecipes() {
   for (const id of Object.values(state.stockPlanBaseline || {})) if (id) used.add(id);
   for (const rec of Object.values(state.mealConsumption || {})) if (rec.autoBaseline) used.add(rec.autoBaseline);
   for (const [id, r] of Object.entries(state.recipes)) {
-    if (r.custom && !used.has(id)) delete state.recipes[id];
+    if (r.custom && !r.library && !used.has(id)) delete state.recipes[id];
   }
 }
 

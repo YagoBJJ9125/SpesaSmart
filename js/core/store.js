@@ -30,7 +30,7 @@ export const DEFAULT_SETTINGS = {
   targetProteinF: 110,
   targetProteinE: 85,
   targetFiber: 25,
-  dailyWaterMl: 2500,
+  dailyWaterMl: 2000,            // obiettivo per persona; il piano conta due persone
   prepNotifications: false,   // promemoria locali per scongelamento e preparazioni
 };
 
@@ -81,7 +81,7 @@ export function defaultState() {
     prepDone: {},                        // {'day:slot:person:kind': ISO} preparazioni completate
     notificationLog: {},                 // deduplica notifiche locali già mostrate
     household: defaultHousehold(),
-    ui: { view: 'dashboard', plannerDay: null, week: null, pantryTab: 'food' },
+    ui: { view: 'dashboard', plannerDay: null, plannerAutoISO: null, week: null, pantryTab: 'food' },
   };
 }
 
@@ -279,6 +279,9 @@ function hydrate(s) {
   const out = { ...base, ...s };
   out.dataSchemaVersion = DATA_SCHEMA_VERSION;
   out.settings = { ...base.settings, ...(s.settings || {}) };
+  // 2 L/persona è la nuova regola standard. Mantieni eventuali valori scelti
+  // esplicitamente dall'utente; migra solo il vecchio default 2,5 L.
+  if (out.settings.dailyWaterMl === 2500 && (!s.settings || s.settings.dailyWaterMl === undefined || s.settings.dailyWaterMl === 2500)) out.settings.dailyWaterMl = 2000;
   // Funzione rimossa: vecchi backup non devono continuare a riscalare porzioni e spesa.
   delete out.settings.extraKcalF;
   delete out.settings.extraKcalE;

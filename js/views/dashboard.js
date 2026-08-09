@@ -1,7 +1,7 @@
 // Vista Dashboard: colpo d'occhio su budget, kcal, dispensa e casa.
 import { state } from '../core/store.js';
 import { $, esc, eur, onAction, fmtDate } from '../core/dom.js';
-import { currentWeek, todayDayIndex, weekTotals, stockAlerts, mealRecipe, mealKcal, isoForDay, dayName, weekStartISO, weekEndISO, skipSummary, dayEnergy, foodBudgetStatus } from '../engine/planner.js';
+import { currentWeek, todayDayIndex, weekTotals, weekNeeds, stockAlerts, mealRecipe, mealKcal, isoForDay, dayName, weekStartISO, weekEndISO, dayEnergy, foodBudgetStatus } from '../engine/planner.js';
 import { weekDietSummary } from '../engine/reasons.js';
 import { householdDue, householdMonthlyEstimate, householdForecast, householdWeekSummary } from '../engine/household.js';
 import { isConsumed, isSkipped } from '../engine/calc.js';
@@ -33,7 +33,9 @@ export function renderDashboard(container) {
   const hhDue = householdDue(week).filter(x => x.inWeek || x.overdue);
   const diet = weekDietSummary(week);
   const kf = kcalToday('f'), ke = kcalToday('e');
-  const skips = skipSummary(week);
+  const waterDaily = Math.round((state.settings.dailyWaterMl || 2000) * 2);
+  const waterWeekly = weekNeeds(week).water || waterDaily * 7;
+  const waterHave = Math.round(state.pantry.water || 0);
   const forecast = householdForecast(21).slice(0, 4);
   const consistency = systemConsistencyReport(week);
 
@@ -88,7 +90,6 @@ export function renderDashboard(container) {
 
       <div class="card">
         <h3>Equilibrio della dieta – settimana ${week}</h3>
-        ${skips.count ? `<div class="faint" style="margin-bottom:6px">🚫 ${skips.count} ${skips.count === 1 ? 'pasto saltato' : 'pasti saltati'} questa settimana: non contano nel bilancio e restano in dispensa (${eur(skips.cost)}).</div>` : ''}
         <div class="stack" style="gap:7px">
           ${diet.map(r => `
             <div class="row between" style="font-size:.82rem">
@@ -97,6 +98,11 @@ export function renderDashboard(container) {
             </div>`).join('')}
         </div>
       </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="row between"><h3 style="margin:0">💧 Acqua</h3><span class="badge ok">${Math.round(waterDaily / 1000 * 10) / 10} L/giorno</span></div>
+      <div class="muted" style="margin-top:6px">Obiettivo: ${Math.round(waterWeekly / 1000 * 10) / 10} L/settimana per due persone. In dispensa: ${Math.round(waterHave / 1000 * 10) / 10} L.</div>
     </div>
 
     ${consistency.issues.length ? `

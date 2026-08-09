@@ -73,7 +73,7 @@ export function renderSettings(container) {
         ${field('Proteine g/giorno — colesterolo', `<input type="number" min="0" step="5" data-set="targetProteinF" value="${s.targetProteinF}">`)}
         ${field('Proteine g/giorno — low-carb', `<input type="number" min="0" step="5" data-set="targetProteinE" value="${s.targetProteinE}">`)}
         ${field('Fibra g/giorno (obiettivo comune)', `<input type="number" min="0" step="1" data-set="targetFiber" value="${s.targetFiber}">`)}
-        ${field('Acqua ml/giorno (obiettivo comune)', `<input type="number" min="0" step="100" data-set="dailyWaterMl" value="${s.dailyWaterMl}">`)}
+        ${field('Acqua ml/giorno (per persona)', `<input type="number" min="0" step="100" data-set="dailyWaterMl" value="${s.dailyWaterMl}">`)}
       </div>
       <p class="faint" style="margin-top:8px">Fino al target la proiezione è regolare; tra target e tetto ricevi un avviso, oltre il tetto viene mostrato lo sforamento reale. Casa &amp; persona resta separata e non aumenta automaticamente il budget alimentare.</p>
     </div>

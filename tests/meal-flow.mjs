@@ -124,6 +124,7 @@ assert(store.state.plan[1].meals.dinner.f.recipe === customBaselineId,
   'Undo non ha ripristinato la ricetta custom conservata.');
 
 store.resetAll();
+assert(planner.configurePlan('2026-08-07', 1).ok, 'Configurazione del piano di consumo non riuscita.');
 const zeroPortions = Object.fromEntries(Object.keys(planner.mealIngredients(0, 'lunch', 'f')).map(pid => [pid, 0]));
 const ghostLeftovers = planner.consumeMeal(0, 'lunch', 'f', zeroPortions, now);
 assert(!ghostLeftovers.ok && ghostLeftovers.code === 'stock', 'Sono stati creati avanzi senza scorte reali.');
@@ -177,6 +178,21 @@ assert(plannerContainer.innerHTML.includes('id="planCycleWeek"'), 'Il selettore 
 assert(plannerContainer.innerHTML.includes('Conferma inizio'), 'La conferma atomica dell’inizio non viene renderizzata.');
 assert(plannerContainer.innerHTML.includes('Potrai confermarlo dalle 19:30'), 'Il blocco orario della cena non è visibile nel Piano.');
 const prepContainer = fakeContainer();
+
+const renameSingle = planner.renameMeal(1, 'lunch', 'f', 'Pranzo speciale lunedì');
+assert(renameSingle.ok, 'Rinomina del pasto non riuscita.');
+assert(planner.mealDisplayName(1, 'lunch', 'f') === 'Pranzo speciale lunedì', 'Il nuovo nome del pasto non è visibile.');
+const sharedRecipe = store.state.plan[0].meals.breakfast.f.recipe;
+const sharedBefore = store.state.plan[7].meals.breakfast.f.recipe;
+assert(sharedRecipe === sharedBefore, 'Setup test rinomina condivisa non valido.');
+const renameShared = planner.renameMeal(0, 'breakfast', 'f', 'Colazione personalizzata');
+assert(renameShared.ok, 'Rinomina del pasto condiviso non riuscita.');
+assert(planner.mealDisplayName(0, 'breakfast', 'f') === 'Colazione personalizzata', 'Il nome personalizzato non è visibile.');
+assert(store.state.plan[7].meals.breakfast.f.recipe !== store.state.plan[0].meals.breakfast.f.recipe
+  || planner.mealDisplayName(7, 'breakfast', 'f') !== 'Colazione personalizzata',
+  'La rinomina ha alterato anche un altro pasto con la stessa ricetta.');
+assert(planner.mealDisplayName(1, 'lunch', 'f') === 'Pranzo speciale lunedì', 'La rinomina condivisa ha cambiato un pasto non selezionato.');
+
 prepView.renderPrep(prepContainer);
 assert(prepContainer.innerHTML.includes('Agenda di oggi'), 'Il Segretario non viene renderizzato.');
 assert(prepContainer.innerHTML.includes('Potrai confermarlo dalle 19:30'), 'Il blocco orario della cena non è visibile nel Segretario.');

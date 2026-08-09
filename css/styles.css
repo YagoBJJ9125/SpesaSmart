@@ -3,38 +3,38 @@
 @font-face { font-family: 'system'; src: local('Inter'); }
 
 :root{
-  --bg:#f3f5f2;
-  --bg-grad: radial-gradient(1200px 600px at 100% -10%, #e5f3ea 0%, transparent 60%), radial-gradient(900px 500px at -10% 0%, #eef2fb 0%, transparent 55%);
-  --surface:#ffffff;
-  --surface-2:#f7f9f6;
+  --bg:#f8f7f4;
+  --bg-grad:none;
+  --surface:#fffdfa;
+  --surface-2:#f5f3ef;
   --surface-raised:#ffffff;
-  --border:#e1e7e0;
-  --border-soft:#ecf1ea;
-  --text:#161f19;
-  --text-muted:#657169;
-  --text-faint:#8a978e;
-  --accent:#1f7a4d;
-  --accent-2:#37a06a;
-  --accent-soft:#e4f4ea;
-  --fed:#1a6fb0;
-  --fed-soft:#e7f2fb;
-  --fed-soft-2:#d5e9f9;
-  --ema:#8b3fa1;
-  --ema-soft:#f5e9f8;
-  --ema-soft-2:#ebd7f0;
-  --ok:#1f7a4d;
-  --ok-soft:#e4f4ea;
-  --warn:#a86000;
-  --warn-soft:#fdf1dc;
-  --danger:#c23a3a;
-  --danger-soft:#fbe6e6;
-  --info:#2a6ebb;
-  --info-soft:#e8f1fc;
-  --shadow-sm: 0 1px 2px rgba(20,40,28,.06), 0 1px 1px rgba(20,40,28,.04);
-  --shadow-md: 0 6px 20px rgba(20,40,28,.08), 0 2px 6px rgba(20,40,28,.05);
-  --shadow-lg: 0 16px 40px rgba(20,40,28,.14), 0 4px 12px rgba(20,40,28,.06);
+  --border:#e9e5de;
+  --border-soft:#f0ede7;
+  --text:#302e2a;
+  --text-muted:#77736c;
+  --text-faint:#9a958d;
+  --accent:#718878;
+  --accent-2:#91a593;
+  --accent-soft:#edf2ed;
+  --fed:#7894a0;
+  --fed-soft:#eef3f4;
+  --fed-soft-2:#dce7e9;
+  --ema:#9b8798;
+  --ema-soft:#f3eef2;
+  --ema-soft-2:#e7dfe6;
+  --ok:#718878;
+  --ok-soft:#edf2ed;
+  --warn:#ad8d5d;
+  --warn-soft:#f6f0e6;
+  --danger:#b97878;
+  --danger-soft:#f7eaea;
+  --info:#7d98aa;
+  --info-soft:#edf3f6;
+  --shadow-sm: 0 1px 2px rgba(55,48,40,.035);
+  --shadow-md: 0 4px 14px rgba(55,48,40,.06);
+  --shadow-lg: 0 12px 28px rgba(55,48,40,.10);
   --radius-sm:10px; --radius-md:16px; --radius-lg:22px; --radius-pill:999px;
-  --header-grad: linear-gradient(135deg,#123a27 0%,#1f7a4d 55%,#2fae7a 100%);
+  --header-grad:#879b8a;
   color-scheme: light;
 }
 
@@ -112,8 +112,7 @@ h1,h2,h3,h4{font-family:inherit; letter-spacing:-.01em}
   position:relative; overflow:hidden;
 }
 .app-header::after{
-  content:''; position:absolute; inset:0; opacity:.5; pointer-events:none;
-  background: radial-gradient(400px 200px at 85% -20%, rgba(255,255,255,.25), transparent 60%);
+  display:none;
 }
 .header-inner{max-width:1200px;margin:auto;display:flex;justify-content:space-between;gap:14px;align-items:flex-start;position:relative;z-index:1;flex-wrap:wrap}
 .header-title{display:flex; align-items:center; gap:10px}
@@ -233,13 +232,16 @@ hr.sep{border:0;border-top:1px dashed var(--border);margin:11px 0}
 
 .meal-slot{margin:14px 0}
 .meal-slot-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.meal-slot-head h3{margin:0;font-size:.92rem;color:var(--text)}
+.meal-slot-head h3{margin:0;font-size:1.15rem;color:var(--text);font-weight:850;letter-spacing:.045em;text-transform:uppercase}
 .meal-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
 @media (max-width:620px){.meal-pair{grid-template-columns:1fr}}
 
 /* min-width:0 impedisce che il testo lungo delle <option> allarghi la card oltre la colonna */
 .meal-card{border-radius:var(--radius-md);padding:12px;border:1px solid transparent;position:relative;display:flex;flex-direction:column;gap:8px;min-width:0}
 .meal-card select,.meal-card .rname{max-width:100%;min-width:0}
+.meal-card .rname-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0}
+.meal-card .rname-row .rname{flex:1 1 auto}
+.meal-card .rename-link{flex:0 0 auto;font-size:.72rem;margin-top:2px;white-space:nowrap}
 .meal-card.f{background:var(--fed-soft);border-color:var(--fed-soft-2)}
 .meal-card.e{background:var(--ema-soft);border-color:var(--ema-soft-2)}
 .meal-card .who{font-size:.68rem;text-transform:uppercase;font-weight:850;letter-spacing:.04em}

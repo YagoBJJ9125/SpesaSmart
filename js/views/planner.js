@@ -6,8 +6,8 @@ import {
   currentWeek, todayDayIndex, isoForDay, mealRecipe, mealIngredients, mealKcal, mealNutrition, weekOfDay, effectivePid,
   weekCoverage, swapMeals, consumeMeal, undoMeal, MEAL_SLOTS,
   dayName, weekStartISO, weekEndISO, startDateForWeekday, configurePlan, cycleWeekForOperational, hasMealHistory,
-  skipMeal, unskipMeal, skipSummary, SKIP_REASONS, weekTotals, leftoverPlan,
-  setMealOutside, changeMealRecipe, saveCustomRecipe, copyMeal, mealVarietyConflict,
+  skipMeal, unskipMeal, SKIP_REASONS, weekTotals, leftoverPlan,
+  setMealOutside, changeMealRecipe, saveCustomRecipe, copyMeal, renameMeal, mealDisplayName, mealVarietyConflict,
   mealTiming, mealAvailability,
   recipeAvailability,
 } from '../engine/planner.js';
@@ -44,7 +44,11 @@ function repairText(repair) {
 
 function ensureUi() {
   if (!state.ui.week) state.ui.week = currentWeek();
-  if (state.ui.plannerDay === null || state.ui.plannerDay === undefined) state.ui.plannerDay = todayDayIndex();
+  const today = todayISO();
+  if (state.ui.plannerDay === null || state.ui.plannerDay === undefined || state.ui.plannerAutoISO !== today) {
+    state.ui.plannerDay = todayDayIndex();
+    state.ui.plannerAutoISO = today;
+  }
 }
 
 function dayNamesOfWeek(week) {
@@ -141,7 +145,10 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
     ${done ? '<span class="done-tag">✅</span>' : ''}
     ${skipped ? '<span class="done-tag">🚫</span>' : ''}
     <div class="who">${esc(name)}</div>
-    <div class="rname" data-action="openRecipe" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" style="cursor:pointer">${esc(r.nameOverride || r.name)}</div>
+    <div class="rname-row">
+      <div class="rname" data-action="openRecipe" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" style="cursor:pointer">${esc(mealDisplayName(dayIdx, slot, person))}</div>
+      <button class="sub-link rename-link" data-action="renameMeal" data-day="${dayIdx}" data-slot="${slot}" data-person="${person}" title="Cambia il nome del pasto">✎ Rinomina</button>
+    </div>
     ${courseSummaryHtml(r)}
     ${servedAllocationHtml(dayIdx, slot, person)}
     ${pantrySubstitutionHtml(dayIdx, slot, person)}
@@ -211,31 +218,6 @@ function mealCardHtml(dayIdx, slot, person, coverage) {
   </div>`;
 }
 
-// --- pasti saltati ----------------------------------------------------------
-function skipCardHtml(week) {
-  const sum = skipSummary(week);
-  if (!sum.count) return '';
-  return `
-  <div class="card tight skip-card">
-    <div class="row between">
-      <h3 style="margin:0">🚫 Pasti saltati — settimana ${week}</h3>
-      <span class="badge neutral">${sum.count}</span>
-    </div>
-    <div class="skip-lines">
-      ${sum.items.map(i => `
-        <div class="skip-line">
-          <span>${esc(dayName(i.dayIdx))} ${esc(fmtDayMonth(isoForDay(i.dayIdx)))} · ${esc(SLOT_LABELS[i.slot].toLowerCase())} · <b>${esc(i.person === 'f' ? state.settings.profileF : state.settings.profileE)}</b> — ${esc(i.recipeName)} <span class="faint">(${esc(i.reasonLabel.toLowerCase())})</span></span>
-          <button class="sub-link" data-action="unskipMeal" data-day="${i.dayIdx}" data-slot="${i.slot}" data-person="${i.person}">rimetti</button>
-        </div>`).join('')}
-    </div>
-    <p style="font-size:.83rem;margin:10px 0 0">
-      Questi pasti non consumano nulla: <b>${sum.kcal} kcal</b> e <b>${eur(sum.cost)}</b> di ingredienti restano in dispensa.
-      La lista della spesa di questa settimana si è già ridotta; quello che avevi comprato resta come scorta e abbassa la spesa delle settimane successive.
-    </p>
-    <button class="btn secondary small" style="margin-top:10px" data-goto="pantry">Vedi l'effetto sulla dispensa →</button>
-  </div>`;
-}
-
 export function renderPlanner(container) {
   ensureUi();
   const week = state.ui.week;
@@ -285,8 +267,6 @@ export function renderPlanner(container) {
           <span class="sub">${esc(fmtDayMonth(weekStartISO(w)))} – ${esc(fmtDayMonth(weekEndISO(w)))}</span>
         </button>`).join('')}
     </div>
-
-    ${skipCardHtml(week)}
 
     <div class="day-strip" style="margin-top:12px">
       ${dayNamesOfWeek(week).map(d => `
@@ -359,8 +339,8 @@ function wire(container) {
       container.querySelectorAll('.weekday-picker .pill').forEach(b => b.classList.toggle('active', +b.dataset.wd === weekdayIndex(todayISO())));
     },
     applyPlanSetup: () => applyPlanSetup(container),
-    setWeek: (ds) => { state.ui.week = +ds.week; state.ui.plannerDay = (state.ui.week - 1) * 7; save(); renderPlanner(container); },
-    setDay: (ds) => { state.ui.plannerDay = +ds.day; save(); renderPlanner(container); },
+    setWeek: (ds) => { state.ui.week = +ds.week; state.ui.plannerDay = (state.ui.week - 1) * 7; state.ui.plannerAutoISO = todayISO(); save(); renderPlanner(container); },
+    setDay: (ds) => { state.ui.plannerDay = +ds.day; state.ui.plannerAutoISO = todayISO(); save(); renderPlanner(container); },
     toggleReasons: (ds) => {
       if (openReasons.has(ds.key)) openReasons.delete(ds.key); else openReasons.add(ds.key);
       renderPlanner(container);
@@ -400,6 +380,16 @@ function wire(container) {
       renderPlanner(container);
     },
     openRecipe: (ds) => openStructuredRecipeModal(+ds.day, ds.slot, ds.person),
+    renameMeal: async (ds) => {
+      const day = +ds.day, slot = ds.slot, person = ds.person;
+      const newName = await openRenameModal(day, slot, person);
+      if (newName === undefined) return;
+      const result = renameMeal(day, slot, person, newName);
+      if (!result.ok) { toast(actionError(result), 'warn'); return; }
+      save();
+      toast('Nome del pasto aggiornato.', 'ok');
+      renderPlanner(container);
+    },
     changeRecipe: async (ds, el) => {
       const day = +ds.day, slot = ds.slot, person = ds.person;
       if (!el.value || el.value === state.plan[day].meals[slot][person].recipe) return;
@@ -626,6 +616,42 @@ function showLeftoverReport(left, dayIdx, slot, person) {
     </div>
     <div class="modal-actions"><button class="btn" data-x="ok">Ho capito</button></div>`);
   m.addEventListener('click', (ev) => { if (ev.target.closest('[data-x]')) closeModal(); });
+}
+
+function openRenameModal(dayIdx, slot, person) {
+  const r = mealRecipe(dayIdx, slot, person);
+  if (!r) return Promise.resolve(undefined);
+  const who = person === 'f' ? state.settings.profileF : state.settings.profileE;
+  const current = mealDisplayName(dayIdx, slot, person);
+
+  return new Promise((resolve) => {
+    const m = openModal(`
+      <h3>✎ Rinomina pasto</h3>
+      <div class="modal-body">
+        <p style="margin-top:0" class="faint">${esc(SLOT_LABELS[slot])} di ${esc(dayName(dayIdx).toLowerCase())} ${esc(fmtDayMonth(isoForDay(dayIdx)))} · <b>${esc(who)}</b></p>
+        <div class="field">
+          <label>Nome del pasto</label>
+          <input id="mealRenameInput" value="${esc(current)}" maxlength="120">
+        </div>
+        <p class="faint">Cambia solo il nome di questo pasto: ingredienti, calorie, spesa e dispensa restano identici. Per creare una ricetta riutilizzabile usa “Personalizza ingredienti e quantità”.</p>
+      </div>
+      <div class="modal-actions">
+        <button class="btn ghost" data-x="cancel">Annulla</button>
+        <button class="btn" data-x="ok">Salva nome</button>
+      </div>`);
+
+    const input = m.querySelector('#mealRenameInput');
+    input?.focus();
+    input?.select();
+
+    m.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-x]');
+      if (!b) return;
+      closeModal();
+      if (b.dataset.x === 'cancel') { resolve(undefined); return; }
+      resolve(input?.value?.trim() || '');
+    });
+  });
 }
 
 // --- personalizzazione della ricetta di un pasto -----------------------------

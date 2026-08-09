@@ -1,5 +1,5 @@
 {
-  "version": "15.10.0",
+  "version": "15.12.0",
   "name": "SpesaSmart modulare",
-  "notes": "Piano vincolato alle scorte reali: ricalcolo automatico a ogni variazione, ripartizione equa tra profili, prodotti manuali equivalenti integrati e pasti impossibili bloccati dopo la spesa. Rimossa la sezione apporto calorico extra."
+  "notes": "Interfaccia più morbida, giorno corrente automatico, ricette rinominabili e riutilizzabili, riepiloghi pasti saltati rimossi e fabbisogno acqua da 2 L per persona incluso nella spesa."
 }

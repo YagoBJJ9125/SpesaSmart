@@ -180,6 +180,25 @@ export function renderPantry(container) {
 }
 
 function wire(container) {
+  // Ricerca reattiva: onAction gestisce il cambio al blur, ma qui filtriamo
+  // già a ogni carattere mantenendo focus e cursore nel campo.
+  container.querySelectorAll('input[data-change="search"]').forEach((input) => {
+    input.addEventListener('input', () => {
+      const value = input.value;
+      const caret = input.selectionStart ?? value.length;
+      if (state.ui.pantrySearch === value) return;
+      state.ui.pantrySearch = value;
+      save();
+      renderPantry(container);
+      const next = container.querySelector('input[data-change="search"]');
+      if (next) {
+        next.focus({ preventScroll: true });
+        const pos = Math.min(caret, next.value.length);
+        next.setSelectionRange(pos, pos);
+      }
+    });
+  });
+
   onAction(container, {
     setTab: (ds) => { state.ui.pantryTab = ds.tab; save(); renderPantry(container); },
     setWeek: (ds) => { state.ui.week = +ds.week; save(); renderPantry(container); },
@@ -219,7 +238,12 @@ function wire(container) {
       save(); renderPantry(container);
     },
 
-    search: (ds, el) => { state.ui.pantrySearch = el.value; save(); renderPantry(container); },
+    search: (ds, el) => {
+      if (state.ui.pantrySearch === el.value) return;
+      state.ui.pantrySearch = el.value;
+      save();
+      renderPantry(container);
+    },
     foodCategory: (ds, el) => { state.ui.pantryCategory = el.value || 'all'; save(); renderPantry(container); },
 
     foodSet: async (ds, el) => {
