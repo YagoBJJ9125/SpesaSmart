@@ -1933,8 +1933,12 @@ export function coverageReport(fromISO, toISO) {
 // Riepilogo copertura di una settimana, incrociato con la lista della spesa:
 // per ogni prodotto mancante dice se gli acquisti ancora da fare bastano a colmare il buco.
 export function weekCoverageSummary(week, fromISO) {
-  const from = fromISO || weekStartISO(week);
-  const rep = coverageReport(from, addDays(weekStartISO(week), 7));
+  const trip = shoppingTrip(week);
+  const from = fromISO || trip.date;
+  // Il fabbisogno della sezione Dispensa deve coincidere con il giro spesa:
+  // dalla data effettiva della spesa fino al suo prossimo giro, non dalla
+  // settimana statica del piano quando il giro è stato fatto in un altro giorno.
+  const rep = coverageReport(from, trip.nextDate);
   const rows = shoppingRows(week);
   const toBuy = {};
   for (const r of rows) {

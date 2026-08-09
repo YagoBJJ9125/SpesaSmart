@@ -18,9 +18,11 @@ function stockTag(have, need) {
 // Riepilogo in cima alla dispensa: con quello che ho adesso arrivo a fine settimana?
 function coverageCardHtml(week) {
   const today = todayISO();
-  const from = today >= weekStartISO(week) && today <= weekEndISO(week) ? today : weekStartISO(week);
-  const sum = weekCoverageSummary(week, from);
   const trip = shoppingTrip(week);
+  // La copertura segue il giro reale della spesa: se il giro è iniziato il 06/08
+  // e oggi è il 09/08, si contano solo i pasti dal 09/08 fino al prossimo giro.
+  const from = today >= trip.date && today < trip.nextDate ? today : trip.date;
+  const sum = weekCoverageSummary(week, from);
   const ok = sum.fullyOk;
   const blocking = sum.notCovered;
 
@@ -44,7 +46,7 @@ function coverageCardHtml(week) {
       <span class="badge ${ok ? 'ok' : blocking.length ? 'danger' : 'warn'}">${ok ? 'tutto ok' : plur(sum.missing.length, 'prodotto', 'prodotti')}</span>
     </div>
     <div class="faint" style="margin-top:4px">
-      Dal ${esc(fmtDateShort(from))} al ${esc(fmtDateShort(weekEndISO(week)))} · ${sum.meals} pasti da preparare${trip.confirmed ? ` · spesa fatta il ${esc(fmtDayMonth(trip.date))}` : ''}
+      Dal ${esc(fmtDateShort(sum.fromISO))} al ${esc(fmtDateShort(sum.toISO))} · ${sum.meals} pasti da preparare${trip.confirmed ? ` · spesa fatta il ${esc(fmtDayMonth(trip.date))}` : ''}
     </div>
     ${ok ? `
       <p style="font-size:.86rem;margin:10px 0 0">Hai in dispensa tutto quello che serve per i pasti rimasti di questa settimana. Non devi comprare altro per completare il piano.</p>`
