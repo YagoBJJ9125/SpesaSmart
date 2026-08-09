@@ -2,7 +2,7 @@
 // unico per nutrizione, dispensa e spesa, ma rende espliciti primo, secondo e
 // contorno nella composizione e nella lettura del pasto.
 import { state, save } from '../core/store.js';
-import { esc, eur, fmtQty, openModal, closeModal, toast, fmtDayMonth } from '../core/dom.js';
+import { esc, eur, fmtQty, openModal, closeModal, confirmModal, toast, fmtDayMonth } from '../core/dom.js';
 import { pieceLabel } from '../data/portions.js';
 import { SLOT_LABELS } from '../data/plan.js';
 import { isConsumed, recipeNutrition } from '../engine/calc.js';
@@ -341,6 +341,14 @@ export function openRecipeEditor(dayIdx, slot, person, container, rerenderPlanne
       name: draft.name, ingredients: structured.ingredients, courses: draft.courses,
       cat: base.cat, time: draft.time, instructions: draft.instructions,
     };
+    if (!base.custom) {
+      const saveRecipe = await confirmModal({
+        title: 'Salvare come nuova ricetta?',
+        body: `Questa è una ricetta preimpostata. Vuoi salvare le modifiche come <b>${esc(draft.name)}</b>? La ricetta originale resterà disponibile nel ricettario.`,
+        okLabel: 'Salva nuova ricetta',
+      });
+      if (!saveRecipe) return;
+    }
     let result = saveCustomRecipe(dayIdx, slot, person, payload, { detailed: true });
     if (!result.ok && result.code === 'stock' && result.missing?.length) {
       const corrected = await openStockShortageModal(result.missing, {

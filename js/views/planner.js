@@ -14,7 +14,7 @@ import {
 import { shelfLifeDays } from '../data/leftovers.js';
 import { energyCardHtml, openOutsideModal, outsideFieldsHtml, wireOutsideFields, readOutside } from './energy.js';
 import { openRecipeEditor as openStructuredRecipeEditor, openRecipeModal as openStructuredRecipeModal } from './recipe-editor.js';
-import { recipeCourseList, courseLabel } from '../engine/recipe-structure.js';
+import { recipeCourseList, courseLabel, recipeIngredientTotals, cloneCourses } from '../engine/recipe-structure.js';
 import { openStockShortageModal } from './catalog.js';
 import { isConsumed, isSkipped, mealKey, recipeNutrition } from '../engine/calc.js';
 import { mealReasons } from '../engine/reasons.js';
@@ -384,6 +384,34 @@ function wire(container) {
       const day = +ds.day, slot = ds.slot, person = ds.person;
       const newName = await openRenameModal(day, slot, person);
       if (newName === undefined) return;
+      const currentRecipe = mealRecipe(day, slot, person);
+      const currentName = mealDisplayName(day, slot, person);
+      if (currentRecipe && !currentRecipe.custom && newName && newName !== currentName) {
+        const saveRecipe = await confirmModal({
+          title: 'Salvare come nuova ricetta?',
+          body: `La ricetta preimpostata resterà nel ricettario. Vuoi creare <b>${esc(newName)}</b> come nuova ricetta e usarla anche nel menu “Ricetta di questo pasto”?`,
+          okLabel: 'Salva nuova ricetta',
+        });
+        if (saveRecipe) {
+          const result = saveCustomRecipe(day, slot, person, {
+            name: newName,
+            ingredients: recipeIngredientTotals(currentRecipe),
+            courses: currentRecipe.courses?.length ? cloneCourses(currentRecipe.courses) : undefined,
+            cat: currentRecipe.cat,
+            time: currentRecipe.time,
+            instructions: currentRecipe.instructions,
+          }, { detailed: true });
+          if (!result.ok) {
+            toast(actionError(result), 'warn', true);
+            renderPlanner(container);
+            return;
+          }
+          save();
+          toast('Nuova ricetta salvata e collegata a questo pasto.', 'ok');
+          renderPlanner(container);
+          return;
+        }
+      }
       const result = renameMeal(day, slot, person, newName);
       if (!result.ok) { toast(actionError(result), 'warn'); return; }
       save();
