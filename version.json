@@ -1,5 +1,5 @@
 {
-  "version": "15.14.0",
+  "version": "15.14.1",
   "name": "SpesaSmart modulare",
-  "notes": "Fabbisogno, acqua, spesa e budget calcolati dal giorno corrente fino al prossimo giro spesa."
+  "notes": "Aggiornamento automatico più pulito: il controllo versione non riempie più la cache del telefono."
 }

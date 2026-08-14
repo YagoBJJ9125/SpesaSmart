@@ -5,6 +5,15 @@ globalThis.localStorage = {
   removeItem: key => memory.delete(key),
 };
 
+// Il fabbisogno parte dal giorno corrente: senza un orologio fisso il test
+// cambierebbe risultato ogni giorno che passa dopo la data del piano.
+const NativeDate = Date;
+const now = new NativeDate('2026-08-09T10:00:00+02:00');
+globalThis.Date = class extends NativeDate {
+  constructor(...args) { super(...(args.length ? args : [now.getTime()])); }
+  static now() { return now.getTime(); }
+};
+
 const assert = (condition, message) => {
   if (!condition) throw new Error(message);
 };

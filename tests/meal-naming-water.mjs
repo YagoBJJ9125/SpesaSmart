@@ -1,6 +1,15 @@
 const memory = new Map();
 globalThis.localStorage = { getItem: k => memory.get(k) || null, setItem: (k, v) => memory.set(k, String(v)), removeItem: k => memory.delete(k) };
 globalThis.window = { SpesaSmart: { goTo() {} } };
+// Il fabbisogno parte dal giorno corrente: l'orologio va fissato al primo giorno
+// del piano, altrimenti l'acqua attesa cala con il passare dei giorni reali.
+const NativeDate = Date;
+const now = new NativeDate('2026-08-09T10:00:00+02:00');
+globalThis.Date = class extends NativeDate {
+  constructor(...args) { super(...(args.length ? args : [now.getTime()])); }
+  static now() { return now.getTime(); }
+};
+
 const assert = (ok, msg) => { if (!ok) throw new Error(msg); };
 const store = await import('../js/core/store.js');
 const planner = await import('../js/engine/planner.js');
